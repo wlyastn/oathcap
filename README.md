@@ -1,11 +1,11 @@
 # oathcap
 
-Capture a web page with a cryptographic proof that the site's own server sent
-it, and check that proof offline. Built on [TLSNotary](https://tlsnotary.org).
+Saves a web page together with a proof that it came from that site's server at a
+given time. Anyone with the notary's public key can check the proof offline.
+Built on [TLSNotary](https://tlsnotary.org).
 
-A notary joins the TLS session through multi-party computation, so it never sees
-the page, and signs what happened. Anyone holding the notary's public key can
-verify the capture later. They don't need to trust you, only the notary.
+During a capture, a notary takes part in the TLS connection to the site and signs
+a record of it. The notary never sees the page content.
 
 ## Build
 
@@ -13,25 +13,27 @@ verify the capture later. They don't need to trust you, only the notary.
 cargo build --release
 ```
 
-rustup installs the pinned toolchain from `rust-toolchain.toml`. The first build
-fetches TLSNotary from GitHub and takes a few minutes.
+rustup installs the Rust version pinned in `rust-toolchain.toml`. The first build
+downloads TLSNotary from GitHub and takes a few minutes.
 
 ## Use
 
-Run a notary. It prints its public key, which verifiers need.
+Create a notary key and start a notary. The notary prints its public key on
+startup. Give that key to anyone who will verify your captures.
 
 ```sh
 oathcap keygen notary.key
 oathcap notary --key notary.key --listen 127.0.0.1:7047
 ```
 
-Capture a page through it:
+Capture a page:
 
 ```sh
 oathcap capture https://www.usa.gov/ -o usa.oathcap --notary 127.0.0.1:7047
 ```
 
-Verify, naming the notary keys you trust. `--body` writes the proven page.
+Verify a capture. Pass the public key of each notary you accept. `--body` saves
+the page as the server sent it.
 
 ```sh
 oathcap verify usa.oathcap --notary-key 04a1b2... --body usa.html
@@ -45,27 +47,32 @@ notary     04a1b2...
 body       47765 bytes
 ```
 
-Error pages are captured too, so a 404 proves a page was gone at that time.
+Pages that return an error are saved as well. A capture with status 404 shows the
+server returned "not found" for that URL at that time.
 
-## Trust
+## Who to trust
 
-A proof is only as good as the notary. If you run the notary that signed your own
-capture, a skeptic has to trust you. Use a notary run by someone your readers
-trust, and don't share its key file. The time in a proof comes from the notary's
-clock.
+A capture shows that a notary signed it. Whether anyone believes it depends on
+whether they trust that notary. If you run the notary for your own captures,
+readers have to take your word for it. Use a notary run by a person or
+organization your readers already trust, and keep the key file private.
+
+The time in a capture comes from the notary's clock.
 
 ## Limits
 
-- TLS 1.2 only. A site that only accepts TLS 1.3 fails with a `ProtocolVersion`
-  alert. TLSNotary has no plans for TLS 1.3 yet.
-- One `GET` over HTTP/1.1, uncompressed. Images, scripts and styles aren't
-  captured.
-- Capture time grows faster than page size. On one machine with a local notary:
-  48 KB took 2.4 s, 150 KB took 9.3 s, 390 KB took about 40 s and 1.5 MB took
-  5 minutes. A remote notary adds network time on top.
-- Responses over 2 MiB need `--max-recv-kib`, and the notary has its own limit,
-  4 MiB by default.
-- Some sites (cdc.gov, sec.gov) block automated requests before TLS matters.
+- TLS 1.2 only. Sites that accept only TLS 1.3 refuse the connection, and the
+  error mentions `ProtocolVersion`. TLSNotary has no plans for TLS 1.3 yet.
+- Each capture is one uncompressed `GET` request over HTTP/1.1. Images, scripts
+  and stylesheets on the page are not captured.
+- Larger pages take disproportionately longer. With the notary on the same
+  machine, a 48 KB page took 2.4 s, 150 KB took 9.3 s, 390 KB took about 40 s and
+  1.5 MB took 5 minutes. A notary on another machine adds network time.
+- Pages over 2 MiB need a higher `--max-recv-kib`. The notary also has its own
+  limit, 4 MiB by default.
+- Some sites, such as cdc.gov and sec.gov, block automated requests and return an
+  error page instead of the content.
 
-TLSNotary is pre-1.0. oathcap pins one commit of it, and `.oathcap` files carry a
-format version so later builds can tell old files apart.
+TLSNotary hasn't reached 1.0 and still makes breaking changes. oathcap is pinned
+to one version of it. Each `.oathcap` file records which file format version
+wrote it.
