@@ -10,7 +10,7 @@ use tlsn::{
     verifier::ServerCertVerifier,
     webpki::RootCertStore,
 };
-use tlsn_formats::http::HttpTranscript;
+use tlsn_formats::http::{Header, HttpTranscript};
 
 use crate::key::PublicKey;
 
@@ -54,6 +54,7 @@ pub struct Verified {
     pub response: Vec<u8>,
     /// response body with chunk framing removed
     pub body: Vec<u8>,
+    pub content_type: Option<String>,
 }
 
 impl Proof {
@@ -132,12 +133,19 @@ impl Proof {
                 http.responses.len()
             )));
         };
-        let host = req
-            .headers
-            .iter()
-            .find(|h| h.name.as_str().eq_ignore_ascii_case("host"))
-            .map(|h| String::from_utf8_lossy(&h.value.as_bytes()).into_owned())
+        let header = |headers: &[Header], name: &str| {
+            headers
+                .iter()
+                .find(|h| h.name.as_str().eq_ignore_ascii_case(name))
+                .map(|h| {
+                    String::from_utf8_lossy(&h.value.as_bytes())
+                        .trim()
+                        .to_owned()
+                })
+        };
+        let host = header(&req.headers, "host")
             .ok_or_else(|| ProofError::NotHttp("request has no Host header".into()))?;
+        let content_type = header(&res.headers, "content-type");
         check_host(&server, &host)?;
         let status = res
             .status
@@ -163,6 +171,7 @@ impl Proof {
             request,
             response,
             body,
+            content_type,
         })
     }
 }

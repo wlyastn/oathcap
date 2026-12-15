@@ -50,6 +50,64 @@ body       47765 bytes
 Pages that return an error are saved as well. A capture with status 404 shows the
 server returned "not found" for that URL at that time.
 
+## Watch pages for changes
+
+`watch` captures a list of pages into an archive folder. Each capture is verified
+before it's saved, and compared with the previous one.
+
+```sh
+oathcap watch https://www.usa.gov/ https://www.timeanddate.com/worldclock/ \
+  --archive archive --notary-key 04a1b2... --every 6h
+```
+
+```
+https://www.usa.gov/  200  unchanged  archive/www.usa.gov/root-8a5edab2/20261215T142342Z.oathcap
+https://www.timeanddate.com/worldclock/  200  CHANGED, +40 -40 lines  archive/www.timeanddate.com/worldclock-6aea3e9c/20261215T142626Z.oathcap
+```
+
+Without `--every` it captures each page once and exits. With it, it keeps going
+until you press Ctrl-C. The shortest interval is 5 minutes. For a long list, put
+the URLs in a file, one per line, and pass `--urls-file`. A failed capture is
+retried twice, after 15 seconds and then 60 seconds, and then reported as
+`FAILED`.
+
+Every capture is kept, including unchanged ones. An unchanged capture is still
+useful: it shows the page said the same thing at that later time.
+
+Changes are judged on the page's readable text: what's left after removing tags,
+scripts and styles. Many sites change their HTML on every request, for example
+security tokens or ad code, without changing anything a reader sees.
+
+List the versions of a page:
+
+```sh
+oathcap history https://www.timeanddate.com/worldclock/ --archive archive --notary-key 04a1b2...
+```
+
+```
+2026-12-15T14:25:47+00:00  200     68357 bytes  first  20261215T142547Z.oathcap
+2026-12-15T14:26:26+00:00  200     69127 bytes  CHANGED, +40 -40 lines  20261215T142626Z.oathcap
+```
+
+Show what changed between two captures. Add `--source` to compare the HTML
+instead of the readable text.
+
+```sh
+oathcap diff archive/www.timeanddate.com/worldclock-6aea3e9c/20261215T142547Z.oathcap \
+  archive/www.timeanddate.com/worldclock-6aea3e9c/20261215T142626Z.oathcap --notary-key 04a1b2...
+```
+
+```
+@@ -100,9 +100,9 @@
+-[New York]Tue 9:25:47am
+-[London]Tue 2:25:47pm
++[New York]Tue 9:26:26am
++[London]Tue 2:26:26pm
+```
+
+`history` and `diff` verify every file they read. A file that fails verification
+is listed as `INVALID` with the reason.
+
 ## Who to trust
 
 A capture shows that a notary signed it. Whether anyone believes it depends on

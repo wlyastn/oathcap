@@ -6,7 +6,10 @@ use anyhow::{Context, Result, anyhow};
 use http_body_util::{BodyExt, Empty};
 use hyper::{Request, Uri, body::Bytes};
 use hyper_util::rt::TokioIo;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
+};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 use tlsn::{
@@ -73,6 +76,10 @@ impl Target {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
     }
 
     fn host_header(&self) -> String {
@@ -205,6 +212,27 @@ where
         .identity_proof(secrets.identity_proof())
         .transcript_proof(reveal.build()?);
     Ok(Proof::new(presentation.build()?))
+}
+
+/// Captures the target through the notary at `notary`, over TCP
+pub async fn capture_tcp(notary: &str, target: &Target, limits: Limits) -> Result<Proof> {
+    let notary_socket = TcpStream::connect(notary)
+        .await
+        .with_context(|| format!("can't reach notary at {notary}"))?;
+    notary_socket.set_nodelay(true)?;
+    let server_socket = TcpStream::connect((target.host(), target.port()))
+        .await
+        .with_context(|| format!("can't reach {}", target.host()))?;
+    server_socket.set_nodelay(true)?;
+    capture(
+        notary_socket,
+        server_socket,
+        target,
+        RootCertStore::mozilla(),
+        limits,
+    )
+    .await
+    .with_context(|| format!("capture of {target} failed"))
 }
 
 /// Sends the GET and reads the whole response, so the TLS session runs to its end
