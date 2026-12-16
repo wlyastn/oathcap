@@ -47,8 +47,9 @@ jobs:
           # a failed page still leaves the others to commit, so record the
           # status and fail the job after the commit step
           status=0
-          ./target/release/oathcap watch --urls-file examples/terms.txt \
-            --archive archive-branch/archive --notary 127.0.0.1:7047 \
+          cd archive-branch
+          ../target/release/oathcap watch --urls-file ../examples/terms.txt \
+            --archive archive --notary 127.0.0.1:7047 \
             --notary-key "$NOTARY_PUBLIC_KEY" | tee "$RUNNER_TEMP/summary.txt" || status=$?
           echo "status=$status" >> "$GITHUB_ENV"
 
