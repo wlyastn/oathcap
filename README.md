@@ -4,6 +4,9 @@ Saves a web page together with a proof that it came from that site's server at a
 given time. Anyone with the notary's public key can check the proof offline.
 Built on [TLSNotary](https://tlsnotary.org).
 
+Meant for pages that get quietly edited or taken down, where a screenshot is easy
+to dismiss.
+
 During a capture, a notary takes part in the TLS connection to the site and signs
 a record of it. The notary never sees the page content.
 
@@ -66,18 +69,18 @@ https://www.usa.gov/  200  unchanged  archive/www.usa.gov/root-8a5edab2/20261215
 https://www.timeanddate.com/worldclock/  200  CHANGED, +40 -40 lines  archive/www.timeanddate.com/worldclock-6aea3e9c/20261215T142626Z.oathcap
 ```
 
-Without `--every` it captures each page once and exits. With it, it keeps going
-until you press Ctrl-C. The shortest interval is 5 minutes. For a long list, put
-the URLs in a file, one per line, and pass `--urls-file`. A failed capture is
-retried twice, after 15 seconds and then 60 seconds, and then reported as
-`FAILED`.
+- Without `--every` it captures each page once and exits. With it, it keeps going
+  until you press Ctrl-C. The shortest interval is 5 minutes.
+- `--urls-file` reads the URLs from a file, one per line.
+- A failed capture is retried after 15 seconds and again after 60, then reported
+  as `FAILED`.
 
-Every capture is kept, including unchanged ones. An unchanged capture is still
-useful: it shows the page said the same thing at that later time.
+Every capture is kept, including unchanged ones, since those show the page still
+said the same thing later on.
 
-Changes are judged on the page's readable text: what's left after removing tags,
-scripts and styles. Many sites change their HTML on every request, for example
-security tokens or ad code, without changing anything a reader sees.
+Changes are judged on the page's readable text, what's left after removing tags,
+scripts and styles. Plenty of sites change their HTML on every request (security
+tokens, ad code) without changing anything a reader sees.
 
 List the versions of a page:
 
@@ -109,7 +112,7 @@ oathcap diff archive/www.timeanddate.com/worldclock-6aea3e9c/20261215T142547Z.oa
 `history` and `diff` verify every file they read. A file that fails verification
 is listed as `INVALID` with the reason.
 
-## Who to trust
+## Trust
 
 A capture shows that a notary signed it. Whether anyone believes it depends on
 whether they trust that notary. If you run the notary for your own captures,
@@ -118,26 +121,31 @@ organization your readers already trust, and keep the key file private.
 
 ## Timestamps
 
-A capture has two times. The notary records when the TLS connection started.
-After the capture, oathcap sends the file's SHA-256 hash to a timestamp
-authority, which signs the hash together with its own time (RFC 3161). That
-second time doesn't depend on the notary, so a notary with a wrong or dishonest
-clock can't move a capture into the past. Verification fails if the notary's
-time is more than 5 minutes after the authority's.
+A capture records two times:
+
+1. The notary's time, when the TLS connection started.
+2. A timestamp authority's time. After the capture, oathcap sends the file's
+   SHA-256 hash to the authority, which signs it with its own time (RFC 3161).
+   The authority only sees the hash.
+
+The second time doesn't depend on the notary, so a notary with a wrong or
+dishonest clock can't move a capture into the past. Verification fails if the
+notary's time is more than 5 minutes after the authority's.
 
 The default authority is DigiCert's free service at
-`http://timestamp.digicert.com`. Only the hash leaves your machine, not the page.
-oathcap ships DigiCert's root certificate, so verifying needs no network access.
-The token adds about 6 KB to each file.
+`http://timestamp.digicert.com`. oathcap ships DigiCert's root certificate, so
+verifying needs no network access. The token adds about 6 KB to each file.
 
-To use a different authority, pass `--tsa` with its http URL and `--tsa-root`
-with its root certificate, both when capturing and when verifying. `--tsa-root`
-takes DER or PEM. To skip timestamps, pass `--no-timestamp`.
+Options:
+
+- `--tsa <url>` uses a different authority (http only). Pass `--tsa-root` with
+  its root certificate, DER or PEM, when capturing and when verifying.
+- `--no-timestamp` skips it.
 
 If the authority can't be reached, the capture is still saved, with a warning.
 `history` marks each capture `stamped` or `unstamped`.
 
-## Verify in a browser
+## Verify in browser
 
 `web/` is a static page that verifies a .oathcap file without installing anything.
 Paste the notary keys you trust, drop the file in, and it shows the URL, status,
@@ -145,27 +153,26 @@ notary time, timestamp and the captured page. The file stays in the page. For
 timestamps it trusts only the bundled DigiCert root, so a capture stamped by
 another authority verifies with the CLI only.
 
-To build it you need `wasm-bindgen-cli` at the same version as the `wasm-bindgen`
-crate in `Cargo.lock`, and a clang that can target WebAssembly. Apple's can't, and
-Homebrew's LLVM no longer installs on macOS 14. The prebuilt clang in
-[wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) works:
+Building it needs `wasm-bindgen-cli` at the version in `Cargo.lock` and a clang
+that can target WebAssembly. `build.sh` stops and says so if yours can't. The one
+in [wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) can:
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.130
-CC_wasm32_unknown_unknown=~/.local/opt/wasi-sdk-35.0-arm64-macos/bin/clang web/build.sh
+CC_wasm32_unknown_unknown=/path/to/wasi-sdk/bin/clang web/build.sh
 python3 -m http.server -d web
 ```
 
-The output is a 1.6 MB `.wasm` file and a small JavaScript loader in `web/pkg`.
-Then open http://localhost:8000. Browsers won't load the WebAssembly from a
-`file://` URL. Any static host works the same way. The captured page shows as it
-was captured: its images, styles and scripts came from other requests, so they
-aren't in the proof and the page doesn't load them.
+Then open http://localhost:8000. It has to be served over http, browsers won't
+load the WebAssembly from a `file://` URL. Any static host works too.
+
+The captured page shows without its images, styles and scripts. Those came from
+other requests, so they aren't in the proof and the page doesn't fetch them.
 
 ## Limits
 
 - TLS 1.2 only. Sites that accept only TLS 1.3 refuse the connection, and the
-  error mentions `ProtocolVersion`. TLSNotary has no plans for TLS 1.3 yet.
+  error mentions `ProtocolVersion`.
 - Each capture is one uncompressed `GET` request over HTTP/1.1. Images, scripts
   and stylesheets on the page are not captured.
 - Larger pages take disproportionately longer. With the notary on the same
@@ -173,9 +180,8 @@ aren't in the proof and the page doesn't load them.
   1.5 MB took 5 minutes. A notary on another machine adds network time.
 - Pages over 2 MiB need a higher `--max-recv-kib`. The notary also has its own
   limit, 4 MiB by default.
-- Some sites, such as cdc.gov and sec.gov, block automated requests and return an
-  error page instead of the content.
+- Sites that block automated requests return their error page, and that's what
+  gets captured. Check the status and body before relying on a capture.
 
-TLSNotary hasn't reached 1.0 and still makes breaking changes. oathcap is pinned
-to one version of it. Each `.oathcap` file records which file format version
-wrote it.
+oathcap is pinned to one commit of TLSNotary. Each `.oathcap` file records which
+file format version wrote it.
