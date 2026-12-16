@@ -100,7 +100,8 @@ pub struct Settings {
     pub every: Option<Duration>,
 }
 
-/// Captures every target once, or on a schedule until Ctrl-C
+/// Captures every target once, or on a schedule until Ctrl-C. A single
+/// round is an error if any capture failed.
 pub async fn run(targets: &[Target], archive: &Archive, settings: &Settings) -> Result<()> {
     if let Some(every) = settings.every
         && every < MIN_INTERVAL
@@ -122,22 +123,28 @@ pub async fn run(targets: &[Target], archive: &Archive, settings: &Settings) -> 
                 _ = tokio::signal::ctrl_c() => return Ok(()),
             }
         }
-        tokio::select! {
-            () = round(targets, archive, settings) => {}
+        let failed = tokio::select! {
+            failed = round(targets, archive, settings) => failed,
             _ = tokio::signal::ctrl_c() => return Ok(()),
-        }
+        };
         if ticks.is_none() {
+            if failed > 0 {
+                bail!("{failed} of {} captures failed", targets.len());
+            }
             return Ok(());
         }
     }
 }
 
-async fn round(targets: &[Target], archive: &Archive, settings: &Settings) {
+/// Prints a line per target and returns how many failed
+async fn round(targets: &[Target], archive: &Archive, settings: &Settings) -> usize {
+    let mut failed = 0;
     for target in targets {
         let mut proof = match capture_with_retries(target, settings).await {
             Ok(proof) => proof,
             Err(e) => {
                 println!("{target}  FAILED  {e:#}");
+                failed += 1;
                 continue;
             }
         };
@@ -155,9 +162,13 @@ async fn round(targets: &[Target], archive: &Archive, settings: &Settings) {
                     .unwrap_or_default();
                 println!("{}{warning}", summary(target, &recorded));
             }
-            Err(e) => println!("{target}  FAILED  {e:#}"),
+            Err(e) => {
+                println!("{target}  FAILED  {e:#}");
+                failed += 1;
+            }
         }
     }
+    failed
 }
 
 async fn capture_with_retries(target: &Target, settings: &Settings) -> Result<Proof> {
