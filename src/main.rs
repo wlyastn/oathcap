@@ -1,7 +1,11 @@
-use std::{path::PathBuf, sync::Arc, time::Duration, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -11,7 +15,9 @@ use oathcap::{
     capture::{self, Target},
     key::{PublicKey, SigningKey},
     notary::Notary,
+    proof::{Trust, Verified},
     text,
+    timestamp::{self, TsaRoots},
     watch::{self, Outcome, Settings},
 };
 use tlsn::webpki::RootCertStore;
@@ -45,22 +51,19 @@ enum Command {
     /// Capture a page through a notary
     Capture {
         url: String,
-        /// Notary address, host:port
-        #[arg(long, default_value = "127.0.0.1:7047")]
-        notary: String,
         /// Output file
         #[arg(short, long)]
         out: PathBuf,
-        /// Largest response to allow for, in KiB. Costs nothing unused.
-        #[arg(long, default_value_t = 2048)]
-        max_recv_kib: usize,
+        #[command(flatten)]
+        capture: CaptureArgs,
+        #[command(flatten)]
+        tsa_roots: TsaRootArgs,
     },
     /// Verify a capture offline
     Verify {
         file: PathBuf,
-        /// Notary public key to trust, repeatable
-        #[arg(long = "notary-key", required = true)]
-        notary_keys: Vec<PublicKey>,
+        #[command(flatten)]
+        trust: TrustArgs,
         /// Write the verified response body here
         #[arg(long)]
         body: Option<PathBuf>,
@@ -75,18 +78,13 @@ enum Command {
         /// Archive folder
         #[arg(long)]
         archive: PathBuf,
-        /// Notary address, host:port
-        #[arg(long, default_value = "127.0.0.1:7047")]
-        notary: String,
-        /// Notary public key to trust, repeatable. Captures it didn't sign are rejected.
-        #[arg(long = "notary-key", required = true)]
-        notary_keys: Vec<PublicKey>,
         /// Repeat at this interval, like 30m, 6h or 1d. Without it, capture once.
         #[arg(long, value_parser = watch::parse_interval)]
         every: Option<Duration>,
-        /// Largest response to allow for, in KiB
-        #[arg(long, default_value_t = 2048)]
-        max_recv_kib: usize,
+        #[command(flatten)]
+        capture: CaptureArgs,
+        #[command(flatten)]
+        trust: TrustArgs,
     },
     /// List the archived versions of a URL
     History {
@@ -94,31 +92,102 @@ enum Command {
         /// Archive folder
         #[arg(long)]
         archive: PathBuf,
-        /// Notary public key to trust, repeatable
-        #[arg(long = "notary-key", required = true)]
-        notary_keys: Vec<PublicKey>,
+        #[command(flatten)]
+        trust: TrustArgs,
     },
     /// Show what changed between two captures of the same page
     Diff {
         old: PathBuf,
         new: PathBuf,
-        /// Notary public key to trust, repeatable
-        #[arg(long = "notary-key", required = true)]
-        notary_keys: Vec<PublicKey>,
         /// Compare the HTML source instead of the readable text
         #[arg(long)]
         source: bool,
+        #[command(flatten)]
+        trust: TrustArgs,
     },
 }
 
-const MAX_SENT: usize = 4 << 10;
+#[derive(Args)]
+struct CaptureArgs {
+    /// Notary address, host:port
+    #[arg(long, default_value = "127.0.0.1:7047")]
+    notary: String,
+    /// Largest response to allow for, in KiB. Costs nothing unused.
+    #[arg(long, default_value_t = 2048)]
+    max_recv_kib: usize,
+    /// RFC 3161 timestamp authority, http only
+    #[arg(long, default_value = timestamp::DEFAULT_TSA)]
+    tsa: String,
+    /// Skip the independent timestamp
+    #[arg(long, conflicts_with = "tsa")]
+    no_timestamp: bool,
+}
 
-fn limits(max_recv_kib: usize) -> Limits {
-    Limits {
-        max_sent: MAX_SENT,
-        max_recv: max_recv_kib << 10,
+impl CaptureArgs {
+    fn limits(&self) -> Limits {
+        Limits {
+            max_sent: MAX_SENT,
+            max_recv: self.max_recv_kib << 10,
+        }
+    }
+
+    fn tsa(&self) -> Option<&str> {
+        (!self.no_timestamp).then_some(self.tsa.as_str())
     }
 }
+
+#[derive(Args)]
+struct TrustArgs {
+    /// Notary public key to trust, repeatable
+    #[arg(long = "notary-key", required = true)]
+    notary_keys: Vec<PublicKey>,
+    #[command(flatten)]
+    tsa_roots: TsaRootArgs,
+}
+
+impl TrustArgs {
+    fn trust(&self) -> Result<Trust> {
+        Ok(Trust {
+            tsa_roots: self.tsa_roots.roots()?,
+            ..Trust::new(self.notary_keys.clone())
+        })
+    }
+}
+
+#[derive(Args)]
+struct TsaRootArgs {
+    /// Extra timestamp authority root certificate, DER or PEM, repeatable.
+    /// DigiCert's root is always included.
+    #[arg(long = "tsa-root")]
+    paths: Vec<PathBuf>,
+}
+
+impl TsaRootArgs {
+    fn roots(&self) -> Result<TsaRoots> {
+        let extra = self
+            .paths
+            .iter()
+            .map(|path| read_certificate(path))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(TsaRoots::with(&extra)?)
+    }
+}
+
+fn read_certificate(path: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
+    if bytes.starts_with(b"-----BEGIN") {
+        let (label, der) = der::pem::decode_vec(&bytes)
+            .map_err(|e| anyhow::anyhow!("{}: bad PEM: {e}", path.display()))?;
+        if label != "CERTIFICATE" {
+            bail!("{}: expected a CERTIFICATE, found {label}", path.display());
+        }
+        Ok(der)
+    } else {
+        Ok(bytes)
+    }
+}
+
+const MAX_SENT: usize = 4 << 10;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -143,7 +212,10 @@ async fn main() -> Result<()> {
             let notary = Notary::new(
                 SigningKey::read(&key)?,
                 RootCertStore::mozilla(),
-                limits(max_recv_kib),
+                Limits {
+                    max_sent: MAX_SENT,
+                    max_recv: max_recv_kib << 10,
+                },
             );
             let listener = TcpListener::bind(&listen)
                 .await
@@ -153,36 +225,23 @@ async fn main() -> Result<()> {
         }
         Command::Capture {
             url,
-            notary,
             out,
-            max_recv_kib,
-        } => {
-            if out.exists() {
-                bail!("{} already exists", out.display());
-            }
-            let target = Target::parse(&url)?;
-            let started = Instant::now();
-            let proof = capture::capture_tcp(&notary, &target, limits(max_recv_kib)).await?;
-            let bytes = proof.to_bytes();
-            std::fs::write(&out, &bytes)
-                .with_context(|| format!("can't write {}", out.display()))?;
-            eprintln!(
-                "captured {target} in {:.1}s, {} bytes written to {}, notary {}",
-                started.elapsed().as_secs_f64(),
-                bytes.len(),
-                out.display(),
-                proof.notary()
-            );
-        }
-        Command::Verify {
-            file,
-            notary_keys,
-            body,
-        } => {
-            let verified = watch::load(&file, &notary_keys, &RootCertStore::mozilla())?;
+            capture,
+            tsa_roots,
+        } => capture_one(&url, &out, &capture, &tsa_roots.roots()?).await?,
+        Command::Verify { file, trust, body } => {
+            let verified = watch::load(&file, &trust.trust()?)?;
             println!("verified   {}", verified.url);
             println!("status     {}", verified.status);
-            println!("time       {}", verified.time.to_rfc3339());
+            println!("time       {}  (notary)", verified.time.to_rfc3339());
+            match &verified.stamp {
+                Some(stamp) => println!(
+                    "timestamp  {}  ({})",
+                    stamp.time.to_rfc3339(),
+                    stamp.authority
+                ),
+                None => println!("timestamp  none"),
+            }
             println!("notary     {}", verified.notary);
             println!("body       {} bytes", verified.body.len());
             if let Some(path) = body {
@@ -194,16 +253,16 @@ async fn main() -> Result<()> {
             urls,
             urls_file,
             archive,
-            notary,
-            notary_keys,
             every,
-            max_recv_kib,
+            capture,
+            trust,
         } => {
             let targets = targets(&urls, urls_file.as_deref())?;
             let settings = Settings {
-                notary,
-                trusted: notary_keys,
-                limits: limits(max_recv_kib),
+                notary: capture.notary.clone(),
+                trust: trust.trust()?,
+                limits: capture.limits(),
+                tsa: capture.tsa().map(ToOwned::to_owned),
                 every,
             };
             watch::run(&targets, &Archive::new(archive), &settings).await?;
@@ -211,19 +270,50 @@ async fn main() -> Result<()> {
         Command::History {
             url,
             archive,
-            notary_keys,
-        } => history(&Target::parse(&url)?, &Archive::new(archive), &notary_keys)?,
+            trust,
+        } => history(
+            &Target::parse(&url)?,
+            &Archive::new(archive),
+            &trust.trust()?,
+        )?,
         Command::Diff {
             old,
             new,
-            notary_keys,
             source,
-        } => diff(&old, &new, &notary_keys, source)?,
+            trust,
+        } => diff(&old, &new, &trust.trust()?, source)?,
     }
     Ok(())
 }
 
-fn targets(urls: &[String], urls_file: Option<&std::path::Path>) -> Result<Vec<Target>> {
+async fn capture_one(url: &str, out: &Path, args: &CaptureArgs, roots: &TsaRoots) -> Result<()> {
+    if out.exists() {
+        bail!("{} already exists", out.display());
+    }
+    let target = Target::parse(url)?;
+    let started = Instant::now();
+    let mut proof = capture::capture_tcp(&args.notary, &target, args.limits()).await?;
+    let unstamped = match args.tsa() {
+        Some(tsa) => capture::stamp(&mut proof, tsa, roots).await.err(),
+        None => None,
+    };
+    let bytes = proof.to_bytes();
+    std::fs::write(out, &bytes).with_context(|| format!("can't write {}", out.display()))?;
+    eprintln!(
+        "captured {target} in {:.1}s, {} bytes written to {}, notary {}",
+        started.elapsed().as_secs_f64(),
+        bytes.len(),
+        out.display(),
+        proof.notary()
+    );
+    // the capture can't be redone later, so it's kept even without a timestamp
+    if let Some(e) = unstamped {
+        eprintln!("WARNING: saved without a timestamp: {e:#}");
+    }
+    Ok(())
+}
+
+fn targets(urls: &[String], urls_file: Option<&Path>) -> Result<Vec<Target>> {
     let mut targets = urls
         .iter()
         .map(|url| Target::parse(url).with_context(|| url.clone()))
@@ -239,7 +329,7 @@ fn targets(urls: &[String], urls_file: Option<&std::path::Path>) -> Result<Vec<T
     Ok(targets)
 }
 
-fn history(target: &Target, archive: &Archive, trusted: &[PublicKey]) -> Result<()> {
+fn history(target: &Target, archive: &Archive, trust: &Trust) -> Result<()> {
     let versions = archive.versions(target)?;
     if versions.is_empty() {
         bail!(
@@ -247,11 +337,10 @@ fn history(target: &Target, archive: &Archive, trusted: &[PublicKey]) -> Result<
             archive.dir(target).display()
         );
     }
-    let roots = RootCertStore::mozilla();
     let mut previous = None;
     for path in &versions {
         let name = archive::file_name(path);
-        let current = match watch::load(path, trusted, &roots) {
+        let current = match watch::load(path, trust) {
             Ok(verified) => verified,
             Err(e) => {
                 println!("{name}  INVALID  {e:#}");
@@ -263,8 +352,13 @@ fn history(target: &Target, archive: &Archive, trusted: &[PublicKey]) -> Result<
             Some(Outcome::Changed { status, text }) => watch::describe_change(status, text),
             Some(_) => "unchanged".to_owned(),
         };
+        let stamped = if current.stamp.is_some() {
+            "stamped"
+        } else {
+            "unstamped"
+        };
         println!(
-            "{}  {}  {:>8} bytes  {change}  {name}",
+            "{}  {}  {:>8} bytes  {stamped}  {change}  {name}",
             current.time.to_rfc3339(),
             current.status,
             current.body.len(),
@@ -274,15 +368,9 @@ fn history(target: &Target, archive: &Archive, trusted: &[PublicKey]) -> Result<
     Ok(())
 }
 
-fn diff(
-    old: &std::path::Path,
-    new: &std::path::Path,
-    trusted: &[PublicKey],
-    source: bool,
-) -> Result<()> {
-    let roots = RootCertStore::mozilla();
-    let old = watch::load(old, trusted, &roots)?;
-    let new = watch::load(new, trusted, &roots)?;
+fn diff(old: &Path, new: &Path, trust: &Trust, source: bool) -> Result<()> {
+    let old = watch::load(old, trust)?;
+    let new = watch::load(new, trust)?;
     if old.url != new.url {
         bail!(
             "captures are of different pages: {} and {}",
@@ -290,7 +378,7 @@ fn diff(
             new.url
         );
     }
-    let content = |v: &oathcap::proof::Verified| {
+    let content = |v: &Verified| {
         if source {
             String::from_utf8_lossy(&v.body).into_owned()
         } else {

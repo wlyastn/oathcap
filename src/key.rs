@@ -1,13 +1,14 @@
-//! Notary keys: secp256r1, stored and shown as hex
+//! Notary signing keys: secp256r1, stored as hex
 
-use std::{fmt, fs::OpenOptions, io::Write, path::Path, str::FromStr};
+use std::{fmt, fs::OpenOptions, io::Write, path::Path};
 
-use tlsn::attestation::signing::{KeyAlgId, Secp256r1Signer, Signer, VerifyingKey};
+pub use oathcap_verify::key::{InvalidPublicKey, PublicKey};
+use tlsn::attestation::signing::{Secp256r1Signer, Signer};
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
-    #[error("not a valid secp256r1 {0} key")]
-    Invalid(&'static str),
+    #[error("not a valid secp256r1 secret key")]
+    Invalid,
     #[error("no randomness available: {0}")]
     Random(getrandom::Error),
     #[error("{path}: {source}")]
@@ -36,8 +37,8 @@ impl SigningKey {
         let bytes: [u8; 32] = hex::decode(text.trim())
             .ok()
             .and_then(|b| b.try_into().ok())
-            .ok_or(KeyError::Invalid("secret"))?;
-        Secp256r1Signer::new(&bytes).map_err(|_| KeyError::Invalid("secret"))?;
+            .ok_or(KeyError::Invalid)?;
+        Secp256r1Signer::new(&bytes).map_err(|_| KeyError::Invalid)?;
         Ok(Self(bytes))
     }
 
@@ -64,7 +65,8 @@ impl SigningKey {
     }
 
     pub fn public(&self) -> PublicKey {
-        PublicKey(self.signer().verifying_key().data)
+        PublicKey::from_sec1(self.signer().verifying_key().data)
+            .expect("secp256r1 keys encode uncompressed")
     }
 
     pub(crate) fn signer(&self) -> Secp256r1Signer {
@@ -75,40 +77,6 @@ impl SigningKey {
 impl fmt::Debug for SigningKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "SigningKey({})", self.public())
-    }
-}
-
-/// Public key of a notary, uncompressed SEC1 bytes as TLSNotary encodes it
-#[derive(Clone, PartialEq, Eq)]
-pub struct PublicKey(Vec<u8>);
-
-impl PublicKey {
-    pub(crate) fn matches(&self, key: &VerifyingKey) -> bool {
-        key.alg == KeyAlgId::P256 && key.data == self.0
-    }
-}
-
-impl FromStr for PublicKey {
-    type Err = KeyError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let bytes = hex::decode(text.trim()).map_err(|_| KeyError::Invalid("public"))?;
-        let uncompressed = bytes.len() == 65 && bytes[0] == 4;
-        uncompressed
-            .then_some(Self(bytes))
-            .ok_or(KeyError::Invalid("public"))
-    }
-}
-
-impl fmt::Display for PublicKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&hex::encode(&self.0))
-    }
-}
-
-impl fmt::Debug for PublicKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "PublicKey({self})")
     }
 }
 
@@ -130,12 +98,6 @@ mod tests {
         assert!(SigningKey::from_hex("00").is_err());
         assert!(SigningKey::from_hex(&"00".repeat(32)).is_err());
         assert!(SigningKey::from_hex(&"ff".repeat(32)).is_err());
-        assert!("02".parse::<PublicKey>().is_err());
-        assert!(
-            format!("04{}", "11".repeat(32))
-                .parse::<PublicKey>()
-                .is_err()
-        );
     }
 
     #[test]

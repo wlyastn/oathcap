@@ -4,10 +4,11 @@ mod common;
 
 use std::time::Duration;
 
-use common::{LIMITS, capture_path, fixture_roots, notary, target};
+use common::{LIMITS, capture_path, notary, target, trust};
 use oathcap::{
     archive::Archive,
     key::SigningKey,
+    proof::Trust,
     watch::{Outcome, compare, record},
 };
 
@@ -26,14 +27,7 @@ async fn first_capture_then_unchanged() {
     let proof = capture_path(&notary, "/formats/html", LIMITS)
         .await
         .unwrap();
-    let first = record(
-        &archive,
-        &page,
-        &proof,
-        &[notary.public()],
-        &fixture_roots(),
-    )
-    .unwrap();
+    let first = record(&archive, &page, &proof, &trust(&notary)).unwrap();
     assert_eq!(first.outcome, Outcome::First);
     assert!(first.path.exists());
 
@@ -42,14 +36,7 @@ async fn first_capture_then_unchanged() {
     let proof = capture_path(&notary, "/formats/html", LIMITS)
         .await
         .unwrap();
-    let second = record(
-        &archive,
-        &page,
-        &proof,
-        &[notary.public()],
-        &fixture_roots(),
-    )
-    .unwrap();
+    let second = record(&archive, &page, &proof, &trust(&notary)).unwrap();
     assert_eq!(second.outcome, Outcome::Unchanged);
 
     assert_eq!(archive.versions(&page).unwrap(), [first.path, second.path]);
@@ -59,15 +46,14 @@ async fn first_capture_then_unchanged() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_that_disappears_is_a_change() {
     let notary = notary(LIMITS);
-    let keys = [notary.public()];
     let page = capture_path(&notary, "/formats/html", LIMITS)
         .await
         .unwrap();
     let gone = capture_path(&notary, "/no-such-page", LIMITS)
         .await
         .unwrap();
-    let page = page.verify(&keys, &fixture_roots()).unwrap();
-    let gone = gone.verify(&keys, &fixture_roots()).unwrap();
+    let page = page.verify(&trust(&notary)).unwrap();
+    let gone = gone.verify(&trust(&notary)).unwrap();
 
     let Outcome::Changed { status, text } = compare(&page, &gone) else {
         panic!("expected a change");
@@ -86,14 +72,7 @@ async fn a_corrupt_previous_capture_is_reported_and_kept() {
     let proof = capture_path(&notary, "/formats/html", LIMITS)
         .await
         .unwrap();
-    let first = record(
-        &archive,
-        &page,
-        &proof,
-        &[notary.public()],
-        &fixture_roots(),
-    )
-    .unwrap();
+    let first = record(&archive, &page, &proof, &trust(&notary)).unwrap();
     let mut bytes = std::fs::read(&first.path).unwrap();
     bytes.truncate(bytes.len() / 2);
     std::fs::write(&first.path, bytes).unwrap();
@@ -102,14 +81,7 @@ async fn a_corrupt_previous_capture_is_reported_and_kept() {
     let proof = capture_path(&notary, "/formats/html", LIMITS)
         .await
         .unwrap();
-    let second = record(
-        &archive,
-        &page,
-        &proof,
-        &[notary.public()],
-        &fixture_roots(),
-    )
-    .unwrap();
+    let second = record(&archive, &page, &proof, &trust(&notary)).unwrap();
     assert!(
         matches!(second.outcome, Outcome::PreviousInvalid(_)),
         "{:?}",
@@ -129,18 +101,23 @@ async fn refuses_to_archive_what_does_not_verify() {
         .unwrap();
 
     let stranger = SigningKey::generate().unwrap().public();
-    assert!(record(&archive, &page, &proof, &[stranger], &fixture_roots()).is_err());
+    assert!(
+        record(
+            &archive,
+            &page,
+            &proof,
+            &Trust {
+                notaries: vec![stranger],
+                ..trust(&notary)
+            }
+        )
+        .is_err()
+    );
 
     let elsewhere = target("/formats/json");
-    let error = record(
-        &archive,
-        &elsewhere,
-        &proof,
-        &[notary.public()],
-        &fixture_roots(),
-    )
-    .err()
-    .expect("capture of another url must be refused");
+    let error = record(&archive, &elsewhere, &proof, &trust(&notary))
+        .err()
+        .expect("capture of another url must be refused");
     assert!(format!("{error:#}").contains("expected"), "{error:#}");
 
     assert_eq!(archive.versions(&page).unwrap().len(), 0);

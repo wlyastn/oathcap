@@ -7,7 +7,11 @@ publish = false
 description = "Capture web pages with a TLSNotary proof and verify them offline"
 license = "MIT OR Apache-2.0"
 
+[workspace]
+members = [".", "crates/verify", "web"]
+
 [dependencies]
+oathcap-verify = { path = "crates/verify" }
 # pre-1.0 and not on crates.io, pinned to the commit measured in the evaluation
 tlsn = { git = "https://github.com/tlsnotary/tlsn", rev = "65a5a8ce2d86a9bb0ea7b5ef83aa61e25f5cc565", features = ["mozilla-certs"] }
 tlsn-formats = { git = "https://github.com/tlsnotary/tlsn", rev = "65a5a8ce2d86a9bb0ea7b5ef83aa61e25f5cc565" }
@@ -30,6 +34,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 html2text = "0.17"
 similar = "3"
 sha2 = "0.11"
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "alloc", "std"] }
+rustls-pki-types = "1"
+x509-tsp = "0.1"
+cms = "0.2"
+der = { version = "0.7", features = ["alloc", "derive", "oid", "pem"] }
+x509-cert = "0.2"
+const-oid = { version = "0.9", features = ["db"] }
+spki = "0.7"
 
 [dev-dependencies]
 tlsn-server-fixture = { git = "https://github.com/tlsnotary/tlsn", rev = "65a5a8ce2d86a9bb0ea7b5ef83aa61e25f5cc565" }
@@ -38,13 +50,18 @@ tlsn-server-fixture-certs = { git = "https://github.com/tlsnotary/tlsn", rev = "
 [profile.dev]
 # mpc is unusably slow unoptimized
 opt-level = 3
+# full debug info at opt-level 3 grew target/ to 10 GB
+debug = "line-tables-only"
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-# doc-section lints are for published libraries, this crate is a binary
+# doc-section lints are for published libraries, these crates aren't
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 must_use_candidate = "allow"

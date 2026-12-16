@@ -4,15 +4,13 @@
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
-use tlsn::webpki::RootCertStore;
 use tracing::warn;
 
 use crate::{
     Limits,
     archive::{self, Archive},
     capture::{self, Target},
-    key::PublicKey,
-    proof::{Proof, Verified},
+    proof::{Proof, Trust, Verified},
     text::{self, Changes},
 };
 
@@ -47,12 +45,11 @@ pub fn record(
     archive: &Archive,
     target: &Target,
     proof: &Proof,
-    trusted: &[PublicKey],
-    roots: &RootCertStore,
+    trust: &Trust,
 ) -> Result<Recorded> {
     let bytes = proof.to_bytes();
     let verified = Proof::from_bytes(&bytes)?
-        .verify(trusted, roots)
+        .verify(trust)
         .context("new capture doesn't verify")?;
     if verified.url != target.to_string() {
         bail!("capture is of {}, expected {target}", verified.url);
@@ -60,7 +57,7 @@ pub fn record(
 
     let outcome = match archive.versions(target)?.last() {
         None => Outcome::First,
-        Some(previous) => match load(previous, trusted, roots) {
+        Some(previous) => match load(previous, trust) {
             Ok(previous) => compare(&previous, &verified),
             Err(e) => Outcome::PreviousInvalid(format!("{}: {e:#}", archive::file_name(previous))),
         },
@@ -75,13 +72,9 @@ pub fn record(
     })
 }
 
-pub fn load(
-    path: &std::path::Path,
-    trusted: &[PublicKey],
-    roots: &RootCertStore,
-) -> Result<Verified> {
+pub fn load(path: &std::path::Path, trust: &Trust) -> Result<Verified> {
     let bytes = std::fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
-    Ok(Proof::from_bytes(&bytes)?.verify(trusted, roots)?)
+    Ok(Proof::from_bytes(&bytes)?.verify(trust)?)
 }
 
 pub fn compare(old: &Verified, new: &Verified) -> Outcome {
@@ -100,8 +93,10 @@ pub fn readable(verified: &Verified) -> String {
 
 pub struct Settings {
     pub notary: String,
-    pub trusted: Vec<PublicKey>,
+    pub trust: Trust,
     pub limits: Limits,
+    /// timestamp authority URL, none to skip timestamps
+    pub tsa: Option<String>,
     pub every: Option<Duration>,
 }
 
@@ -138,14 +133,28 @@ pub async fn run(targets: &[Target], archive: &Archive, settings: &Settings) -> 
 }
 
 async fn round(targets: &[Target], archive: &Archive, settings: &Settings) {
-    let roots = RootCertStore::mozilla();
     for target in targets {
-        let result = match capture_with_retries(target, settings).await {
-            Ok(proof) => record(archive, target, &proof, &settings.trusted, &roots),
-            Err(e) => Err(e),
+        let mut proof = match capture_with_retries(target, settings).await {
+            Ok(proof) => proof,
+            Err(e) => {
+                println!("{target}  FAILED  {e:#}");
+                continue;
+            }
         };
-        match result {
-            Ok(recorded) => println!("{}", summary(target, &recorded)),
+        let unstamped = match &settings.tsa {
+            Some(tsa) => capture::stamp(&mut proof, tsa, &settings.trust.tsa_roots)
+                .await
+                .err()
+                .map(|e| format!("{e:#}")),
+            None => None,
+        };
+        match record(archive, target, &proof, &settings.trust) {
+            Ok(recorded) => {
+                let warning = unstamped
+                    .map(|reason| format!("  NO TIMESTAMP ({reason})"))
+                    .unwrap_or_default();
+                println!("{}{warning}", summary(target, &recorded));
+            }
             Err(e) => println!("{target}  FAILED  {e:#}"),
         }
     }

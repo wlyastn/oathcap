@@ -4,8 +4,9 @@ pub mod archive;
 pub mod capture;
 pub mod key;
 pub mod notary;
-pub mod proof;
+pub use oathcap_verify::proof;
 pub mod text;
+pub mod timestamp;
 pub mod watch;
 mod wire;
 

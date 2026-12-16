@@ -29,7 +29,12 @@ use tlsn::{
     webpki::RootCertStore,
 };
 
-use crate::{Limits, proof::Proof, wire};
+use crate::{
+    Limits,
+    proof::Proof,
+    timestamp::{self, TsaRoots},
+    wire,
+};
 
 const USER_AGENT: &str = concat!("oathcap/", env!("CARGO_PKG_VERSION"));
 
@@ -233,6 +238,15 @@ pub async fn capture_tcp(notary: &str, target: &Target, limits: Limits) -> Resul
     )
     .await
     .with_context(|| format!("capture of {target} failed"))
+}
+
+/// Adds a timestamp from the authority at `tsa` to the proof
+pub async fn stamp(proof: &mut Proof, tsa: &str, roots: &TsaRoots) -> Result<()> {
+    let token = timestamp::request(tsa, &proof.digest(), roots)
+        .await
+        .with_context(|| format!("timestamp from {tsa} failed"))?;
+    proof.set_timestamp(token);
+    Ok(())
 }
 
 /// Sends the GET and reads the whole response, so the TLS session runs to its end

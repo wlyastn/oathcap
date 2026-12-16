@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'unsafe-inline'; img-src data:">
+<title>oathcap verifier</title>
+<style>
+  :root {
+    --ink: #1d1d1b;
+    --muted: #6b6a66;
+    --line: #d9d6cf;
+    --paper: #faf9f6;
+    --ok: #1f6b3a;
+    --bad: #a3261b;
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--ink);
+    background: var(--paper);
+  }
+  body { margin: 0; }
+  main { max-width: 860px; margin: 0 auto; padding: 48px 24px 64px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
+  .lede { color: var(--muted); margin: 0 0 32px; }
+  label { display: block; font-weight: 600; margin: 0 0 6px; }
+  .hint { color: var(--muted); font-weight: 400; }
+  textarea {
+    width: 100%; box-sizing: border-box; min-height: 64px; padding: 10px;
+    font: 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace;
+    border: 1px solid var(--line); border-radius: 6px; background: #fff; resize: vertical;
+  }
+  .drop {
+    margin-top: 24px; padding: 32px; text-align: center;
+    border: 1px dashed #b9b5ab; border-radius: 6px; background: #fff; cursor: pointer;
+  }
+  .drop.over { border-color: var(--ink); }
+  .drop input { display: none; }
+  #result { margin-top: 32px; }
+  .verdict { font-weight: 600; margin: 0 0 12px; }
+  .verdict.ok { color: var(--ok); }
+  .verdict.bad { color: var(--bad); }
+  dl { display: grid; grid-template-columns: 140px 1fr; gap: 6px 16px; margin: 0 0 24px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13px; }
+  .bar { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
+  .bar button {
+    font: inherit; padding: 4px 12px; border: 1px solid var(--line);
+    border-radius: 6px; background: #fff; cursor: pointer;
+  }
+  iframe, pre {
+    width: 100%; box-sizing: border-box; height: 520px; margin: 0;
+    border: 1px solid var(--line); border-radius: 6px; background: #fff;
+  }
+  pre { padding: 12px; overflow: auto; white-space: pre-wrap; font-size: 13px; }
+  .note { color: var(--muted); font-size: 13px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Verify an oathcap capture</h1>
+  <p class="lede">Checks run in this page. The file isn't uploaded anywhere.</p>
+
+  <label for="keys">Notary public keys <span class="hint">one per line, the notaries you trust</span></label>
+  <textarea id="keys" spellcheck="false" placeholder="04..."></textarea>
+
+  <label class="drop" id="drop">
+    <input type="file" id="file" accept=".oathcap">
+    Drop a .oathcap file here, or click to choose one
+  </label>
+
+  <section id="result" hidden>
+    <p class="verdict" id="verdict"></p>
+    <dl id="facts"></dl>
+    <div id="page" hidden>
+      <div class="bar">
+        <label>Captured response body</label>
+        <button type="button" id="save">Save body</button>
+      </div>
+      <div id="view"></div>
+      <p class="note">Shown as captured. Images, styles and scripts the page loads from elsewhere weren't part of the capture and aren't loaded.</p>
+    </div>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

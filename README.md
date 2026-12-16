@@ -42,7 +42,8 @@ oathcap verify usa.oathcap --notary-key 04a1b2... --body usa.html
 ```
 verified   https://www.usa.gov/
 status     200
-time       2026-12-15T13:46:53+00:00
+time       2026-12-15T14:55:07+00:00  (notary)
+timestamp  2026-12-15T14:55:09+00:00  (CN=DigiCert SHA256 RSA4096 Timestamp Responder 2026 1,O=DigiCert\, Inc.,C=US)
 notary     04a1b2...
 body       47765 bytes
 ```
@@ -115,7 +116,51 @@ whether they trust that notary. If you run the notary for your own captures,
 readers have to take your word for it. Use a notary run by a person or
 organization your readers already trust, and keep the key file private.
 
-The time in a capture comes from the notary's clock.
+## Timestamps
+
+A capture has two times. The notary records when the TLS connection started.
+After the capture, oathcap sends the file's SHA-256 hash to a timestamp
+authority, which signs the hash together with its own time (RFC 3161). That
+second time doesn't depend on the notary, so a notary with a wrong or dishonest
+clock can't move a capture into the past. Verification fails if the notary's
+time is more than 5 minutes after the authority's.
+
+The default authority is DigiCert's free service at
+`http://timestamp.digicert.com`. Only the hash leaves your machine, not the page.
+oathcap ships DigiCert's root certificate, so verifying needs no network access.
+The token adds about 6 KB to each file.
+
+To use a different authority, pass `--tsa` with its http URL and `--tsa-root`
+with its root certificate, both when capturing and when verifying. `--tsa-root`
+takes DER or PEM. To skip timestamps, pass `--no-timestamp`.
+
+If the authority can't be reached, the capture is still saved, with a warning.
+`history` marks each capture `stamped` or `unstamped`.
+
+## Verify in a browser
+
+`web/` is a static page that verifies a .oathcap file without installing anything.
+Paste the notary keys you trust, drop the file in, and it shows the URL, status,
+notary time, timestamp and the captured page. The file stays in the page. For
+timestamps it trusts only the bundled DigiCert root, so a capture stamped by
+another authority verifies with the CLI only.
+
+To build it you need `wasm-bindgen-cli` at the same version as the `wasm-bindgen`
+crate in `Cargo.lock`, and a clang that can target WebAssembly. Apple's can't, and
+Homebrew's LLVM no longer installs on macOS 14. The prebuilt clang in
+[wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) works:
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.130
+CC_wasm32_unknown_unknown=~/.local/opt/wasi-sdk-35.0-arm64-macos/bin/clang web/build.sh
+python3 -m http.server -d web
+```
+
+The output is a 1.6 MB `.wasm` file and a small JavaScript loader in `web/pkg`.
+Then open http://localhost:8000. Browsers won't load the WebAssembly from a
+`file://` URL. Any static host works the same way. The captured page shows as it
+was captured: its images, styles and scripts came from other requests, so they
+aren't in the proof and the page doesn't load them.
 
 ## Limits
 
