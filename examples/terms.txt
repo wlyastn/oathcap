@@ -1,0 +1,9 @@
+# terms of service, 150 to 190 KB each
+https://www.apple.com/legal/internet-services/itunes/us/terms.html
+https://x.com/en/tos
+https://www.spotify.com/us/legal/end-user-agreement/
+
+# government pages, under 70 KB each
+https://www.usa.gov/
+https://www.fda.gov/
+https://www.epa.gov/climate-change

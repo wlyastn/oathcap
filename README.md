@@ -112,6 +112,34 @@ oathcap diff archive/www.timeanddate.com/worldclock-6aea3e9c/20261215T142547Z.oa
 `history` and `diff` verify every file they read. A file that fails verification
 is listed as `INVALID` with the reason.
 
+## Example: watching terms of service
+
+[examples/terms.txt](examples/terms.txt) lists Apple's, X's and Spotify's terms
+and three government pages. One round of all six takes about 45 seconds:
+
+```sh
+oathcap watch --urls-file examples/terms.txt --archive archive --notary-key 04a1b2...
+```
+
+```
+https://www.apple.com/legal/internet-services/itunes/us/terms.html  200  first capture  archive/www.apple.com/...
+https://x.com/en/tos  200  first capture  archive/x.com/en-tos-a0121bed/20261216T140654Z.oathcap
+https://www.epa.gov/climate-change  200  first capture  archive/www.epa.gov/climate-change-488b6498/20261216T140724Z.oathcap
+```
+
+[.github/workflows/watch-terms.yml](.github/workflows/watch-terms.yml) runs this
+every Monday on GitHub Actions and commits the captures to the `archive` branch.
+Each commit message is that run's summary, so changes show up in the branch log.
+To run it in your own copy:
+
+1. `oathcap keygen notary.key`, and put the public key it prints in the
+   workflow's `NOTARY_PUBLIC_KEY`.
+2. `gh secret set NOTARY_KEY < notary.key`
+3. Create an empty `archive` branch.
+
+A single `watch` round exits with an error if any page failed, so a failed
+week shows up as a failed run.
+
 ## Trust
 
 A capture shows that a notary signed it. Whether anyone believes it depends on
