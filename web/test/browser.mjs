@@ -6,7 +6,7 @@
 // CHROME overrides the browser path.
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
@@ -46,13 +46,20 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const profile = mkdtempSync(join(tmpdir(), "oathcap-chrome-"));
 const chrome = spawn(
   CHROME,
-  ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
+  [
+    "--headless=new",
+    "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "about:blank",
+  ],
   { stdio: ["ignore", "ignore", "pipe"] },
 );
 const failures = [];
 
 try {
-  const page = await connect(chrome);
+  const page = await connect(chrome, profile);
 
   await check("a valid capture verifies and fetches nothing", async () => {
     requested.length = 0;
@@ -106,20 +113,20 @@ function expect(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-async function connect(chrome) {
+async function connect(chrome, profile) {
   let stderr = "";
-  const port = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`chrome didn't start: ${stderr}`)), 15000);
-    chrome.stderr.on("data", (chunk) => {
-      stderr += chunk;
-      const found = /DevTools listening on ws:\/\/[^:]+:(\d+)/.exec(stderr);
-      if (found) {
-        clearTimeout(timer);
-        resolve(found[1]);
-      }
-    });
-    chrome.on("exit", (code) => reject(new Error(`chrome exited ${code}: ${stderr}`)));
-  });
+  let exited = null;
+  chrome.stderr.on("data", (chunk) => (stderr += chunk));
+  chrome.on("exit", (code) => (exited = code));
+  // chrome writes its debugging port here once it's ready
+  const portFile = join(profile, "DevToolsActivePort");
+  const readPort = () => (existsSync(portFile) ? /^\d+/.exec(readFileSync(portFile, "utf8"))?.[0] : undefined);
+  let port;
+  for (let waited = 0; !(port = readPort()); waited += 250) {
+    if (exited !== null) throw new Error(`chrome exited ${exited}: ${stderr}`);
+    if (waited >= 60000) throw new Error(`chrome didn't start in 60 s: ${stderr}`);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const socket = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
   await new Promise((resolve) => socket.addEventListener("open", resolve));
