@@ -195,6 +195,9 @@ python3 -m http.server -d web
 Then open http://localhost:8000. It has to be served over http, browsers won't
 load the WebAssembly from a `file://` URL. Any static host works too.
 
+`node web/test/browser.mjs` checks the built page in headless Chrome, including
+that a captured page can't fetch anything.
+
 The captured page shows without its images, styles and scripts. Those came from
 other requests, so they aren't in the proof and the page doesn't fetch them.
 
