@@ -84,7 +84,7 @@ async fn rejects_an_edited_page() {
     bytes[at] = b'S';
 
     let result = Proof::from_bytes(&bytes).unwrap().verify(&trust(&notary));
-    assert!(matches!(result, Err(ProofError::Invalid(_))), "{result:?}");
+    assert!(matches!(result, Err(ProofError::Edited)), "{result:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -98,7 +98,10 @@ async fn rejects_a_server_certificate_outside_the_trusted_roots() {
         tls_roots: RootCertStore::mozilla(),
         ..trust(&notary)
     });
-    assert!(matches!(result, Err(ProofError::Invalid(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(ProofError::UntrustedServer(_))),
+        "{result:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
