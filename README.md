@@ -114,9 +114,9 @@ is listed as `INVALID` with the reason.
 
 ## Example: watching terms of service
 
-[examples/terms.txt](examples/terms.txt) lists Apple's, X's and Spotify's terms
-and three government pages. One round of all six took 43 seconds on a laptop and about 2 minutes on a
-GitHub runner:
+[examples/terms.txt](examples/terms.txt) lists the terms of eleven services,
+including Apple, X, Netflix and Slack, and five government pages. A round of all
+16 takes about 5 minutes on a GitHub runner and adds about 2 MB to the archive:
 
 ```sh
 oathcap watch --urls-file examples/terms.txt --archive archive --notary-key 04a1b2...
