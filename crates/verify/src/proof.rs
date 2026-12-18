@@ -3,10 +3,11 @@
 use chrono::{DateTime, Utc};
 use tlsn_attestation::{
     CryptoProvider,
-    presentation::{Presentation, PresentationOutput},
+    connection::ServerIdentityProofError,
+    presentation::{Presentation, PresentationError, PresentationOutput},
 };
 use tlsn_core::{
-    transcript::Transcript,
+    transcript::{Transcript, TranscriptProofError},
     webpki::{RootCertStore, ServerCertVerifier},
 };
 use tlsn_formats::http::{Header, HttpTranscript};
@@ -50,12 +51,18 @@ impl Trust {
 pub enum ProofError {
     #[error("not an oathcap file")]
     NotOathcap,
+    #[error("oathcap file is cut short")]
+    Truncated,
     #[error("oathcap file version {0} is not supported, this build reads version {VERSION}")]
     UnsupportedVersion(u16),
-    #[error("corrupt oathcap file: {0}")]
+    #[error("corrupt oathcap file")]
     Corrupt(#[from] bincode::Error),
     #[error("signed by notary {0}, which is not one of the keys you trust")]
     UntrustedNotary(String),
+    #[error("the page doesn't match what the notary signed, so the file was changed or damaged")]
+    Edited,
+    #[error("the website's certificate isn't trusted: {0}")]
+    UntrustedServer(String),
     #[error("proof is invalid: {0}")]
     Invalid(String),
     #[error("proof leaves part of the transcript redacted, which this version can't show")]
@@ -64,7 +71,7 @@ pub enum ProofError {
     NotHttp(String),
     #[error("request was for host {host} but the TLS session was with {server}")]
     HostMismatch { server: String, host: String },
-    #[error("timestamp is invalid: {0}")]
+    #[error(transparent)]
     Timestamp(#[from] TimestampError),
     #[error("notary claims {notary}, but the page was already timestamped at {stamp}")]
     TimeConflict {
@@ -100,6 +107,20 @@ pub struct Verified {
     pub stamp: Option<Stamp>,
 }
 
+/// Names the presentation failures a reader can act on. TLSNotary keeps the
+/// kind private, so it's read from the type of the source error.
+fn presentation_error(error: &PresentationError) -> ProofError {
+    let source = std::error::Error::source(error);
+    if source.is_some_and(<dyn std::error::Error>::is::<TranscriptProofError>) {
+        ProofError::Edited
+    } else if let Some(identity) = source.and_then(|s| s.downcast_ref::<ServerIdentityProofError>())
+    {
+        ProofError::UntrustedServer(identity.to_string())
+    } else {
+        ProofError::Invalid(error.to_string())
+    }
+}
+
 impl Proof {
     pub fn new(presentation: Presentation) -> Self {
         let encoded = bincode::serialize(&presentation).expect("presentation serializes");
@@ -122,17 +143,13 @@ impl Proof {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ProofError> {
         let rest = bytes.strip_prefix(MAGIC).ok_or(ProofError::NotOathcap)?;
-        let (version, rest) = rest
-            .split_first_chunk::<2>()
-            .ok_or(ProofError::NotOathcap)?;
+        let (version, rest) = rest.split_first_chunk::<2>().ok_or(ProofError::Truncated)?;
         let (encoded, timestamp) = match u16::from_be_bytes(*version) {
             1 => (rest, None),
             2 => {
-                let (len, rest) = rest
-                    .split_first_chunk::<4>()
-                    .ok_or(ProofError::NotOathcap)?;
+                let (len, rest) = rest.split_first_chunk::<4>().ok_or(ProofError::Truncated)?;
                 let len = u32::from_be_bytes(*len) as usize;
-                let (encoded, token) = rest.split_at_checked(len).ok_or(ProofError::NotOathcap)?;
+                let (encoded, token) = rest.split_at_checked(len).ok_or(ProofError::Truncated)?;
                 (encoded, (!token.is_empty()).then(|| token.to_vec()))
             }
             other => return Err(ProofError::UnsupportedVersion(other)),
@@ -190,7 +207,7 @@ impl Proof {
         } = self
             .presentation
             .verify(&provider)
-            .map_err(|e| ProofError::Invalid(e.to_string()))?;
+            .map_err(|e| presentation_error(&e))?;
 
         let server = server_name
             .ok_or_else(|| ProofError::Invalid("server identity not proven".into()))?
@@ -287,6 +304,37 @@ fn check_host(server: &str, host_header: &str) -> Result<(), ProofError> {
 mod tests {
     use super::*;
 
+    /// usa.gov, captured through a local notary and stamped by DigiCert
+    const USAGOV: &[u8] = include_bytes!("../../../tests/data/usagov.oathcap");
+    const USAGOV_KEY: &str = include_str!("../../../tests/data/usagov.pub");
+
+    fn trust() -> Trust {
+        Trust::new(vec![USAGOV_KEY.parse().unwrap()])
+    }
+
+    #[test]
+    fn a_real_capture_verifies() {
+        let verified = Proof::from_bytes(USAGOV).unwrap().verify(&trust()).unwrap();
+        assert_eq!(verified.url, "https://www.usa.gov/");
+        assert_eq!(verified.status, 200);
+        assert_eq!(verified.body.len(), 47765);
+        let stamp = verified.stamp.expect("capture is stamped");
+        assert!(stamp.authority.contains("DigiCert"));
+        assert!(stamp.time >= verified.time);
+    }
+
+    #[test]
+    fn a_cut_short_file_says_so() {
+        for len in [9, 12, 100, 30_000, USAGOV.len() - 7000] {
+            let result = Proof::from_bytes(&USAGOV[..len]);
+            assert!(
+                matches!(result, Err(ProofError::Truncated | ProofError::Corrupt(_))),
+                "{len} bytes: {:?}",
+                result.err()
+            );
+        }
+    }
+
     #[test]
     fn host_must_match_the_server_name() {
         assert!(check_host("www.usa.gov", "www.usa.gov").is_ok());
@@ -307,7 +355,7 @@ mod tests {
         ));
         assert!(matches!(
             Proof::from_bytes(b"OATHCAP\0"),
-            Err(ProofError::NotOathcap)
+            Err(ProofError::Truncated)
         ));
         let mut future = MAGIC.to_vec();
         future.extend_from_slice(&3u16.to_be_bytes());
@@ -321,7 +369,7 @@ mod tests {
         short.extend_from_slice(&[0; 10]);
         assert!(matches!(
             Proof::from_bytes(&short),
-            Err(ProofError::NotOathcap)
+            Err(ProofError::Truncated)
         ));
         let mut garbage = MAGIC.to_vec();
         garbage.extend_from_slice(&1u16.to_be_bytes());

@@ -9,7 +9,7 @@ const MAX_FRAME: u32 = 64 << 20;
 pub enum FrameError {
     #[error("frame of {0} bytes exceeds the {MAX_FRAME} byte limit")]
     TooLarge(u64),
-    #[error("connection failed: {0}")]
+    #[error("connection failed")]
     Io(#[from] std::io::Error),
 }
 

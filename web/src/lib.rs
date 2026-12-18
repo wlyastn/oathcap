@@ -4,6 +4,8 @@ use oathcap_verify::{
     key::PublicKey,
     proof::{Proof, Trust, Verified},
 };
+use std::error::Error;
+
 use wasm_bindgen::prelude::*;
 
 /// What a verified capture shows
@@ -49,9 +51,20 @@ pub fn verify(file: &[u8], notary_keys: &str) -> Result<Report, JsError> {
     if notaries.is_empty() {
         return Err(JsError::new("enter the public key of a notary you trust"));
     }
-    let proof = Proof::from_bytes(file).map_err(|e| JsError::new(&e.to_string()))?;
+    let proof = Proof::from_bytes(file).map_err(|e| JsError::new(&chain(&e)))?;
     let verified = proof
         .verify(&Trust::new(notaries))
-        .map_err(|e| JsError::new(&e.to_string()))?;
+        .map_err(|e| JsError::new(&chain(&e)))?;
     Ok(verified.into())
+}
+
+/// An error and its causes, the way the CLI prints them on one line
+fn chain(error: &dyn Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message = format!("{message}: {cause}");
+        source = cause.source();
+    }
+    message
 }
