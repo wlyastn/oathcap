@@ -1,10 +1,20 @@
-# terms of service, 150 to 190 KB each
+# terms of service, 50 to 230 KB each
 https://www.apple.com/legal/internet-services/itunes/us/terms.html
 https://x.com/en/tos
 https://www.spotify.com/us/legal/end-user-agreement/
+https://help.netflix.com/legal/termsofuse
+https://www.linkedin.com/legal/user-agreement
+https://discord.com/terms
+https://slack.com/terms-of-service/user
+https://store.steampowered.com/subscriber_agreement/
+https://www.whatsapp.com/legal/terms-of-service
+https://bsky.social/about/support/tos
+https://www.mozilla.org/en-US/about/legal/terms/mozilla/
 
 # government pages, 50 to 150 KB each. fda.gov sends GitHub's runners to an
 # "excessive requests" page, so it's left out
 https://www.usa.gov/
 https://www.irs.gov/
 https://www.epa.gov/climate-change
+https://www.energy.gov/
+https://www.uscis.gov/
