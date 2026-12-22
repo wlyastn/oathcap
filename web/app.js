@@ -1,6 +1,7 @@
 import init, { verify } from "./pkg/oathcap_web.js";
 
 const keys = document.getElementById("keys");
+const required = document.getElementById("require");
 const drop = document.getElementById("drop");
 const input = document.getElementById("file");
 const result = document.getElementById("result");
@@ -12,6 +13,8 @@ const save = document.getElementById("save");
 
 keys.value = localStorage.getItem("oathcap-keys") ?? "";
 keys.addEventListener("change", () => localStorage.setItem("oathcap-keys", keys.value));
+required.value = localStorage.getItem("oathcap-require") ?? "1";
+required.addEventListener("change", () => localStorage.setItem("oathcap-require", required.value));
 
 const CAPTURE_POLICY =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`;
@@ -47,7 +50,7 @@ async function check(file) {
 
   let report;
   try {
-    report = verify(bytes, keys.value);
+    report = verify(bytes, keys.value, Number(required.value) || 0);
   } catch (error) {
     verdict.className = "verdict bad";
     verdict.textContent = `Not verified: ${error.message ?? error}`;
@@ -59,12 +62,23 @@ async function check(file) {
   verdict.textContent = "Verified";
   fact("URL", report.url);
   fact("Status", String(report.status));
-  fact("Notary time", utc(report.time));
-  fact("Timestamp", report.stamp_time
-    ? `${utc(report.stamp_time)}, ${report.stamp_authority}`
-    : "None, the time rests on the notary's clock alone");
+  const signers = report.signers;
+  signers.forEach((signer, i) => {
+    const which = signers.length > 1 ? ` ${i + 1}` : "";
+    fact(`Notary${which}`, signer.notary, true);
+    fact(`Notary${which} time`, utc(signer.time));
+    fact(`Timestamp${which}`, signer.stamp_time
+      ? `${utc(signer.stamp_time)}, ${signer.stamp_authority}`
+      : "None, the time rests on the notary's clock alone");
+    signer.free();
+  });
+  if (signers.length > 1) {
+    fact("Notaries agree", report.same_body
+      ? "Yes, every notary saw the same body"
+      : "No, the bodies differ. The one shown is notary 1's");
+  }
+  for (const key of report.untrusted) fact("Not counted", `${key}, not a key you trust`, true);
   fact("Content type", report.content_type ?? "None");
-  fact("Notary key", report.notary, true);
   fact("File", file.name);
   show(report, file.name);
   report.free();

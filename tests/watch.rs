@@ -8,7 +8,7 @@ use common::{LIMITS, capture_path, notary, target, trust};
 use oathcap::{
     archive::Archive,
     key::SigningKey,
-    proof::Trust,
+    proof::{Capture, Trust},
     watch::{Outcome, compare, record},
 };
 
@@ -27,7 +27,7 @@ async fn first_capture_then_unchanged() {
     let proof = capture_path(&notary, "/formats/html", LIMITS)
         .await
         .unwrap();
-    let first = record(&archive, &page, &proof, &trust(&notary)).unwrap();
+    let first = record(&archive, &page, &proof.into(), &trust(&notary)).unwrap();
     assert_eq!(first.outcome, Outcome::First);
     assert!(first.path.exists());
 
@@ -36,7 +36,7 @@ async fn first_capture_then_unchanged() {
     let proof = capture_path(&notary, "/formats/html", LIMITS)
         .await
         .unwrap();
-    let second = record(&archive, &page, &proof, &trust(&notary)).unwrap();
+    let second = record(&archive, &page, &proof.into(), &trust(&notary)).unwrap();
     assert_eq!(second.outcome, Outcome::Unchanged);
 
     assert_eq!(archive.versions(&page).unwrap(), [first.path, second.path]);
@@ -72,7 +72,7 @@ async fn a_corrupt_previous_capture_is_reported_and_kept() {
     let proof = capture_path(&notary, "/formats/html", LIMITS)
         .await
         .unwrap();
-    let first = record(&archive, &page, &proof, &trust(&notary)).unwrap();
+    let first = record(&archive, &page, &proof.into(), &trust(&notary)).unwrap();
     let mut bytes = std::fs::read(&first.path).unwrap();
     bytes.truncate(bytes.len() / 2);
     std::fs::write(&first.path, bytes).unwrap();
@@ -81,7 +81,7 @@ async fn a_corrupt_previous_capture_is_reported_and_kept() {
     let proof = capture_path(&notary, "/formats/html", LIMITS)
         .await
         .unwrap();
-    let second = record(&archive, &page, &proof, &trust(&notary)).unwrap();
+    let second = record(&archive, &page, &proof.into(), &trust(&notary)).unwrap();
     assert!(
         matches!(second.outcome, Outcome::PreviousInvalid(_)),
         "{:?}",
@@ -96,16 +96,17 @@ async fn refuses_to_archive_what_does_not_verify() {
     let notary = notary(LIMITS);
     let (archive, root) = temp_archive("refuse");
     let page = target("/formats/html");
-    let proof = capture_path(&notary, "/formats/html", LIMITS)
+    let capture: Capture = capture_path(&notary, "/formats/html", LIMITS)
         .await
-        .unwrap();
+        .unwrap()
+        .into();
 
     let stranger = SigningKey::generate().unwrap().public();
     assert!(
         record(
             &archive,
             &page,
-            &proof,
+            &capture,
             &Trust {
                 notaries: vec![stranger],
                 ..trust(&notary)
@@ -115,7 +116,7 @@ async fn refuses_to_archive_what_does_not_verify() {
     );
 
     let elsewhere = target("/formats/json");
-    let error = record(&archive, &elsewhere, &proof, &trust(&notary))
+    let error = record(&archive, &elsewhere, &capture, &trust(&notary))
         .err()
         .expect("capture of another url must be refused");
     assert!(format!("{error:#}").contains("expected"), "{error:#}");

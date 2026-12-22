@@ -8,7 +8,6 @@ use oathcap::{
     key::SigningKey,
     notary::Notary,
     proof::{Proof, Trust},
-    timestamp::TsaRoots,
 };
 use tlsn::webpki::{CertificateDer, RootCertStore};
 use tlsn_server_fixture_certs::{CA_CERT_DER, SERVER_DOMAIN};
@@ -28,9 +27,8 @@ pub fn fixture_roots() -> RootCertStore {
 /// Trusts only this notary, with the test server's CA for the website
 pub fn trust(notary: &Notary) -> Trust {
     Trust {
-        notaries: vec![notary.public()],
         tls_roots: fixture_roots(),
-        tsa_roots: TsaRoots::default(),
+        ..Trust::new(vec![notary.public()])
     }
 }
 

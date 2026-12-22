@@ -1,5 +1,7 @@
 //! The .oathcap file and its offline verification
 
+use std::num::NonZeroUsize;
+
 use chrono::{DateTime, Utc};
 use tlsn_attestation::{
     CryptoProvider,
@@ -21,8 +23,9 @@ use crate::{
 
 const MAGIC: &[u8; 8] = b"OATHCAP\0";
 /// 1: presentation only. 2: length-prefixed presentation, then an optional
-/// RFC 3161 token over its SHA-256.
-const VERSION: u16 = 2;
+/// RFC 3161 token over its SHA-256. 3: a count, then each proof as a
+/// length-prefixed version 2 body. A single proof is still written as 2.
+const VERSION: u16 = 3;
 
 /// A timestamp may precede the notary's time by this much before the two
 /// are taken to conflict, to allow for ordinary clock error
@@ -31,16 +34,20 @@ const CLOCK_TOLERANCE_SECS: i64 = 300;
 /// Everything a verifier chooses to trust
 pub struct Trust {
     pub notaries: Vec<PublicKey>,
+    /// how many different trusted notaries must have signed a capture
+    pub require: NonZeroUsize,
     /// roots for the website's certificate
     pub tls_roots: RootCertStore,
     pub tsa_roots: TsaRoots,
 }
 
 impl Trust {
-    /// Mozilla's website roots and the bundled timestamp root
+    /// Any one of these notaries, Mozilla's website roots and the bundled
+    /// timestamp root
     pub fn new(notaries: Vec<PublicKey>) -> Self {
         Self {
             notaries,
+            require: NonZeroUsize::MIN,
             tls_roots: RootCertStore::mozilla(),
             tsa_roots: TsaRoots::default(),
         }
@@ -59,6 +66,10 @@ pub enum ProofError {
     Corrupt(#[from] bincode::Error),
     #[error("signed by notary {0}, which is not one of the keys you trust")]
     UntrustedNotary(String),
+    #[error("signed by {trusted} of the notaries you trust, and you require {required}")]
+    TooFewNotaries { trusted: usize, required: usize },
+    #[error("notaries captured different pages: {0} and {1}")]
+    DifferentPages(String, String),
     #[error("the page doesn't match what the notary signed, so the file was changed or damaged")]
     Edited,
     #[error("the website's certificate isn't trusted: {0}")]
@@ -131,29 +142,20 @@ impl Proof {
         }
     }
 
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let len = u32::try_from(self.encoded.len()).expect("presentation under 4 GiB");
-        let mut out = MAGIC.to_vec();
-        out.extend_from_slice(&VERSION.to_be_bytes());
-        out.extend_from_slice(&len.to_be_bytes());
+    /// Version 2 body: length-prefixed presentation, then the token if any
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&length(self.encoded.len()));
         out.extend_from_slice(&self.encoded);
         out.extend(self.timestamp.iter().flatten());
-        out
     }
 
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ProofError> {
-        let rest = bytes.strip_prefix(MAGIC).ok_or(ProofError::NotOathcap)?;
-        let (version, rest) = rest.split_first_chunk::<2>().ok_or(ProofError::Truncated)?;
-        let (encoded, timestamp) = match u16::from_be_bytes(*version) {
-            1 => (rest, None),
-            2 => {
-                let (len, rest) = rest.split_first_chunk::<4>().ok_or(ProofError::Truncated)?;
-                let len = u32::from_be_bytes(*len) as usize;
-                let (encoded, token) = rest.split_at_checked(len).ok_or(ProofError::Truncated)?;
-                (encoded, (!token.is_empty()).then(|| token.to_vec()))
-            }
-            other => return Err(ProofError::UnsupportedVersion(other)),
-        };
+    fn decode(body: &[u8]) -> Result<Self, ProofError> {
+        let (len, rest) = split_length(body)?;
+        let (encoded, token) = rest.split_at_checked(len).ok_or(ProofError::Truncated)?;
+        Self::parse(encoded, (!token.is_empty()).then(|| token.to_vec()))
+    }
+
+    fn parse(encoded: &[u8], timestamp: Option<Vec<u8>>) -> Result<Self, ProofError> {
         Ok(Self {
             presentation: bincode::deserialize(encoded)?,
             encoded: encoded.to_vec(),
@@ -285,6 +287,148 @@ impl Proof {
     }
 }
 
+fn length(len: usize) -> [u8; 4] {
+    u32::try_from(len).expect("under 4 GiB").to_be_bytes()
+}
+
+fn split_length(bytes: &[u8]) -> Result<(usize, &[u8]), ProofError> {
+    let (len, rest) = bytes
+        .split_first_chunk::<4>()
+        .ok_or(ProofError::Truncated)?;
+    Ok((u32::from_be_bytes(*len) as usize, rest))
+}
+
+/// The contents of a .oathcap file: one proof from each notary that
+/// captured the page
+pub struct Capture {
+    /// never empty
+    proofs: Vec<Proof>,
+}
+
+/// What a valid capture establishes
+#[derive(Debug)]
+pub struct VerifiedCapture {
+    /// one per trusted notary, never empty, in file order
+    pub proofs: Vec<Verified>,
+    /// notaries in the file you don't trust, not counted
+    pub untrusted: Vec<String>,
+}
+
+impl VerifiedCapture {
+    /// The first trusted proof, the one shown when there are several
+    pub fn primary(&self) -> &Verified {
+        &self.proofs[0]
+    }
+
+    /// Whether every trusted notary saw the same response body
+    pub fn same_body(&self) -> bool {
+        self.proofs.iter().all(|p| p.body == self.primary().body)
+    }
+}
+
+impl From<Proof> for Capture {
+    fn from(proof: Proof) -> Self {
+        Self {
+            proofs: vec![proof],
+        }
+    }
+}
+
+impl Capture {
+    pub fn add(&mut self, proof: Proof) {
+        self.proofs.push(proof);
+    }
+
+    pub fn proofs(&self) -> &[Proof] {
+        &self.proofs
+    }
+
+    pub fn proofs_mut(&mut self) -> &mut [Proof] {
+        &mut self.proofs
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = MAGIC.to_vec();
+        if let [proof] = self.proofs.as_slice() {
+            out.extend_from_slice(&2u16.to_be_bytes());
+            proof.encode(&mut out);
+            return out;
+        }
+        out.extend_from_slice(&VERSION.to_be_bytes());
+        out.extend_from_slice(&length(self.proofs.len()));
+        for proof in &self.proofs {
+            let mut body = Vec::new();
+            proof.encode(&mut body);
+            out.extend_from_slice(&length(body.len()));
+            out.extend_from_slice(&body);
+        }
+        out
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ProofError> {
+        let rest = bytes.strip_prefix(MAGIC).ok_or(ProofError::NotOathcap)?;
+        let (version, rest) = rest.split_first_chunk::<2>().ok_or(ProofError::Truncated)?;
+        let proofs = match u16::from_be_bytes(*version) {
+            1 => vec![Proof::parse(rest, None)?],
+            2 => vec![Proof::decode(rest)?],
+            3 => {
+                let (count, mut rest) = split_length(rest)?;
+                let mut proofs = Vec::new();
+                for _ in 0..count {
+                    let (len, after) = split_length(rest)?;
+                    let (body, after) = after.split_at_checked(len).ok_or(ProofError::Truncated)?;
+                    proofs.push(Proof::decode(body)?);
+                    rest = after;
+                }
+                if proofs.is_empty() {
+                    return Err(ProofError::Invalid("file holds no proofs".into()));
+                }
+                proofs
+            }
+            other => return Err(ProofError::UnsupportedVersion(other)),
+        };
+        Ok(Self { proofs })
+    }
+
+    /// Checks every proof from a trusted notary, then that enough different
+    /// notaries signed and that they captured the same page
+    pub fn verify(self, trust: &Trust) -> Result<VerifiedCapture, ProofError> {
+        let mut proofs: Vec<Verified> = Vec::new();
+        let mut untrusted = Vec::new();
+        for proof in self.proofs {
+            let trusted = trust
+                .notaries
+                .iter()
+                .any(|key| key.matches(proof.presentation.verifying_key()));
+            if trusted {
+                proofs.push(proof.verify(trust)?);
+            } else {
+                untrusted.push(proof.notary());
+            }
+        }
+
+        let mut signers: Vec<&PublicKey> = proofs.iter().map(|p| &p.notary).collect();
+        signers.sort_by_key(ToString::to_string);
+        signers.dedup();
+        if signers.is_empty() {
+            return Err(ProofError::UntrustedNotary(untrusted.join(", ")));
+        }
+        if signers.len() < trust.require.get() {
+            return Err(ProofError::TooFewNotaries {
+                trusted: signers.len(),
+                required: trust.require.get(),
+            });
+        }
+        if let Some(other) = proofs.iter().find(|p| p.url != proofs[0].url) {
+            return Err(ProofError::DifferentPages(
+                proofs[0].url.clone(),
+                other.url.clone(),
+            ));
+        }
+        Ok(VerifiedCapture { proofs, untrusted })
+    }
+}
+
 /// The certificate proves who the server was, the Host header says which
 /// site was asked for. A shared server could answer for a different site.
 fn check_host(server: &str, host_header: &str) -> Result<(), ProofError> {
@@ -314,19 +458,45 @@ mod tests {
 
     #[test]
     fn a_real_capture_verifies() {
-        let verified = Proof::from_bytes(USAGOV).unwrap().verify(&trust()).unwrap();
+        let capture = Capture::from_bytes(USAGOV)
+            .unwrap()
+            .verify(&trust())
+            .unwrap();
+        assert_eq!(capture.untrusted, Vec::<String>::new());
+        let [verified] = capture.proofs.as_slice() else {
+            panic!("one proof expected");
+        };
         assert_eq!(verified.url, "https://www.usa.gov/");
         assert_eq!(verified.status, 200);
         assert_eq!(verified.body.len(), 47765);
-        let stamp = verified.stamp.expect("capture is stamped");
+        let stamp = verified.stamp.as_ref().expect("capture is stamped");
         assert!(stamp.authority.contains("DigiCert"));
         assert!(stamp.time >= verified.time);
     }
 
     #[test]
+    fn a_real_two_notary_capture_verifies() {
+        let bytes = include_bytes!("../../../tests/data/usagov-two.oathcap");
+        let keys: Vec<PublicKey> = include_str!("../../../tests/data/usagov-two.pub")
+            .lines()
+            .map(|line| line.parse().unwrap())
+            .collect();
+        let trust = Trust {
+            require: NonZeroUsize::new(2).unwrap(),
+            ..Trust::new(keys.clone())
+        };
+        let capture = Capture::from_bytes(bytes).unwrap().verify(&trust).unwrap();
+        let signers: Vec<_> = capture.proofs.iter().map(|p| p.notary.clone()).collect();
+        assert_eq!(signers, keys);
+        assert!(capture.same_body());
+        assert!(capture.proofs.iter().all(|p| p.stamp.is_some()));
+        assert_eq!(capture.primary().url, "https://www.usa.gov/");
+    }
+
+    #[test]
     fn a_cut_short_file_says_so() {
         for len in [9, 12, 100, 30_000, USAGOV.len() - 7000] {
-            let result = Proof::from_bytes(&USAGOV[..len]);
+            let result = Capture::from_bytes(&USAGOV[..len]);
             assert!(
                 matches!(result, Err(ProofError::Truncated | ProofError::Corrupt(_))),
                 "{len} bytes: {:?}",
@@ -350,32 +520,32 @@ mod tests {
     #[test]
     fn rejects_files_that_are_not_oathcap() {
         assert!(matches!(
-            Proof::from_bytes(b"<html>"),
+            Capture::from_bytes(b"<html>"),
             Err(ProofError::NotOathcap)
         ));
         assert!(matches!(
-            Proof::from_bytes(b"OATHCAP\0"),
+            Capture::from_bytes(b"OATHCAP\0"),
             Err(ProofError::Truncated)
         ));
         let mut future = MAGIC.to_vec();
-        future.extend_from_slice(&3u16.to_be_bytes());
+        future.extend_from_slice(&4u16.to_be_bytes());
         assert!(matches!(
-            Proof::from_bytes(&future),
-            Err(ProofError::UnsupportedVersion(3))
+            Capture::from_bytes(&future),
+            Err(ProofError::UnsupportedVersion(4))
         ));
         let mut short = MAGIC.to_vec();
-        short.extend_from_slice(&VERSION.to_be_bytes());
+        short.extend_from_slice(&2u16.to_be_bytes());
         short.extend_from_slice(&100u32.to_be_bytes());
         short.extend_from_slice(&[0; 10]);
         assert!(matches!(
-            Proof::from_bytes(&short),
+            Capture::from_bytes(&short),
             Err(ProofError::Truncated)
         ));
         let mut garbage = MAGIC.to_vec();
         garbage.extend_from_slice(&1u16.to_be_bytes());
         garbage.extend_from_slice(&[0xff; 16]);
         assert!(matches!(
-            Proof::from_bytes(&garbage),
+            Capture::from_bytes(&garbage),
             Err(ProofError::Corrupt(_))
         ));
     }

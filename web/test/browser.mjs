@@ -16,6 +16,8 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const data = fileURLToPath(new URL("../../tests/data/", import.meta.url));
 const key = readFileSync(join(data, "usagov.pub"), "utf8").trim();
 const capture = readFileSync(join(data, "usagov.oathcap"));
+const twoKeys = readFileSync(join(data, "usagov-two.pub"), "utf8").trim();
+const twoCapture = readFileSync(join(data, "usagov-two.oathcap"));
 
 const CHROME =
   process.env.CHROME ??
@@ -79,6 +81,29 @@ try {
     const verdict = await page.text("#verdict");
     expect(verdict.startsWith("Not verified"), `verdict was ${JSON.stringify(verdict)}`);
     expect(!(await page.eval(`!!document.querySelector("#view iframe")`)), "page still shown");
+  });
+
+  await check("two notaries verify together when both are required", async () => {
+    await page.load(origin, twoKeys, twoCapture, 2);
+    const verdict = await page.text("#verdict");
+    expect(verdict === "Verified", `verdict was ${JSON.stringify(verdict)}`);
+    const facts = await page.facts();
+    expect(facts.some((f) => f.startsWith("Notary 2: 04")), "second notary not shown");
+    expect(facts.includes("Notaries agree: Yes, every notary saw the same body"), "agreement not shown");
+  });
+
+  await check("a notary you didn't list is shown and not counted", async () => {
+    await page.load(origin, twoKeys.split("\n")[0], twoCapture, 1);
+    const facts = await page.facts();
+    expect(facts.some((f) => f.startsWith("Not counted: 04")), "untrusted notary not listed");
+    expect(!facts.some((f) => f.startsWith("Notary 2")), "untrusted notary counted");
+  });
+
+  await check("requiring more notaries than signed is rejected", async () => {
+    const [first] = twoKeys.split("\n");
+    await page.load(origin, `${first}\n04${"11".repeat(64)}`, twoCapture, 2);
+    const verdict = await page.text("#verdict");
+    expect(verdict.includes("signed by 1 of the notaries you trust"), `verdict was ${JSON.stringify(verdict)}`);
   });
 
   await check("a key you didn't list is rejected", async () => {
@@ -161,7 +186,7 @@ async function connect(chrome, profile) {
     text: (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`),
     facts: () =>
       evaluate(`[...document.querySelectorAll("#facts dt")].map((d) => d.textContent + ": " + d.nextSibling.textContent)`),
-    async load(url, keys, bytes) {
+    async load(url, keys, bytes, require = 1) {
       const done = new Promise((resolve) => loaded.push(resolve));
       await send("Page.navigate", { url });
       await done;
@@ -169,6 +194,7 @@ async function connect(chrome, profile) {
       await evaluate(`(async () => {
         const keys = document.getElementById("keys");
         keys.value = ${JSON.stringify(keys)};
+        document.getElementById("require").value = ${require};
         const file = new File([Uint8Array.from(atob(${JSON.stringify(bytes.toString("base64"))}), (c) => c.charCodeAt(0))], "test.oathcap");
         const transfer = new DataTransfer();
         transfer.items.add(file);
