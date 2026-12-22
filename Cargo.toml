@@ -13,8 +13,10 @@ members = [".", "crates/verify", "web"]
 [dependencies]
 oathcap-verify = { path = "crates/verify" }
 # pre-1.0 and not on crates.io, pinned to the commit measured in the evaluation
-tlsn = { git = "https://github.com/tlsnotary/tlsn", rev = "65a5a8ce2d86a9bb0ea7b5ef83aa61e25f5cc565", features = ["mozilla-certs"] }
-tlsn-formats = { git = "https://github.com/tlsnotary/tlsn", rev = "65a5a8ce2d86a9bb0ea7b5ef83aa61e25f5cc565" }
+tlsn = { git = "https://github.com/tlsnotary/tlsn", rev = "dfd4944427809a046c3f0a0d0faaf45427f42ae7", features = ["mozilla-certs"] }
+tlsn-formats = { git = "https://github.com/tlsnotary/tlsn", rev = "dfd4944427809a046c3f0a0d0faaf45427f42ae7" }
+tlsn-mpc-tls = { git = "https://github.com/tlsnotary/tlsn", rev = "dfd4944427809a046c3f0a0d0faaf45427f42ae7" }
+tlsn-tls-core = { git = "https://github.com/tlsnotary/tlsn", rev = "dfd4944427809a046c3f0a0d0faaf45427f42ae7" }
 
 anyhow = "1.0"
 bincode = "1.3"
@@ -44,8 +46,8 @@ const-oid = { version = "0.9", features = ["db"] }
 spki = "0.7"
 
 [dev-dependencies]
-tlsn-server-fixture = { git = "https://github.com/tlsnotary/tlsn", rev = "65a5a8ce2d86a9bb0ea7b5ef83aa61e25f5cc565" }
-tlsn-server-fixture-certs = { git = "https://github.com/tlsnotary/tlsn", rev = "65a5a8ce2d86a9bb0ea7b5ef83aa61e25f5cc565" }
+tlsn-server-fixture = { git = "https://github.com/tlsnotary/tlsn", rev = "dfd4944427809a046c3f0a0d0faaf45427f42ae7" }
+tlsn-server-fixture-certs = { git = "https://github.com/tlsnotary/tlsn", rev = "dfd4944427809a046c3f0a0d0faaf45427f42ae7" }
 
 [profile.dev]
 # mpc is unusably slow unoptimized

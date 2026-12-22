@@ -15,8 +15,8 @@ use tlsn::{
     Session,
     attestation::{Attestation, AttestationConfig, CryptoProvider, request::Request},
     config::verifier::VerifierConfig,
-    connection::{CertBinding, ConnectionInfo, TranscriptLength},
-    transcript::{ContentType, Record},
+    connection::{ConnectionInfo, TranscriptLength},
+    transcript::{ContentType, Record, RecordBody},
     verifier::{VerifierCommitStart, VerifierOutput},
     webpki::RootCertStore,
 };
@@ -112,9 +112,6 @@ impl Notary {
         config.supported_signature_algs(Vec::from_iter(provider.signer.supported_algs()));
         let config = config.build()?;
 
-        let CertBinding::V1_2(binding) = tls.certificate_binding() else {
-            bail!("unsupported certificate binding, only TLS 1.2 is supported");
-        };
         let mut builder = Attestation::builder(&config).accept_request(request)?;
         builder
             .connection_info(ConnectionInfo {
@@ -125,7 +122,7 @@ impl Notary {
                     received: application_bytes(tls.recv())?,
                 },
             })
-            .server_ephemeral_key(binding.server_ephemeral_key.clone())
+            .cert_binding(tls.certificate_binding().clone())
             .transcript_commitments(transcript_commitments);
         let attestation = builder.build(&provider)?;
 
@@ -134,11 +131,23 @@ impl Notary {
     }
 }
 
+/// Plaintext length of the application data. A TLS 1.3 ciphertext also
+/// hides the content type and padding, so its record says the real length.
 fn application_bytes(records: &[Record]) -> Result<u32> {
-    let total: usize = records
+    let mut total = 0;
+    for record in records
         .iter()
-        .filter(|r| matches!(r.typ, ContentType::ApplicationData))
-        .map(|r| r.ciphertext.len())
-        .sum();
+        .filter(|r| r.typ == ContentType::ApplicationData)
+    {
+        total += match record.body {
+            RecordBody::Tls12 { .. } => record.ciphertext.len(),
+            RecordBody::Tls13 {
+                content_len: Some(len),
+            } => len,
+            RecordBody::Tls13 { content_len: None } => {
+                bail!("TLS 1.3 record {} has no declared length", record.seq)
+            }
+        };
+    }
     Ok(u32::try_from(total)?)
 }

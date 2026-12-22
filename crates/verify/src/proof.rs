@@ -3,29 +3,24 @@
 use std::num::NonZeroUsize;
 
 use chrono::{DateTime, Utc};
-use tlsn_attestation::{
-    CryptoProvider,
-    connection::ServerIdentityProofError,
-    presentation::{Presentation, PresentationError, PresentationOutput},
-};
-use tlsn_core::{
-    transcript::{Transcript, TranscriptProofError},
-    webpki::{RootCertStore, ServerCertVerifier},
-};
+use tlsn_core::{transcript::Transcript, webpki::RootCertStore};
 use tlsn_formats::http::{Header, HttpTranscript};
 
 use sha2::{Digest, Sha256};
 
 use crate::{
     key::PublicKey,
+    session::{Session, Signer, current, legacy},
     timestamp::{self, Stamp, TimestampError, TsaRoots},
 };
 
 const MAGIC: &[u8; 8] = b"OATHCAP\0";
 /// 1: presentation only. 2: length-prefixed presentation, then an optional
 /// RFC 3161 token over its SHA-256. 3: a count, then each proof as a
-/// length-prefixed version 2 body. A single proof is still written as 2.
-const VERSION: u16 = 3;
+/// length-prefixed version 2 body. 4: laid out as 3, with presentations
+/// from the TLSNotary version that supports TLS 1.3. 1 to 3 hold the older
+/// presentations, which this build still verifies but no longer writes.
+const VERSION: u16 = 4;
 
 /// A timestamp may precede the notary's time by this much before the two
 /// are taken to conflict, to allow for ordinary clock error
@@ -118,25 +113,41 @@ pub struct Verified {
     pub stamp: Option<Stamp>,
 }
 
-/// Names the presentation failures a reader can act on. TLSNotary keeps the
-/// kind private, so it's read from the type of the source error.
-fn presentation_error(error: &PresentationError) -> ProofError {
-    let source = std::error::Error::source(error);
-    if source.is_some_and(<dyn std::error::Error>::is::<TranscriptProofError>) {
-        ProofError::Edited
-    } else if let Some(identity) = source.and_then(|s| s.downcast_ref::<ServerIdentityProofError>())
-    {
-        ProofError::UntrustedServer(identity.to_string())
-    } else {
-        ProofError::Invalid(error.to_string())
+/// Which TLSNotary version wrote a file's presentations
+#[derive(Clone, Copy)]
+enum Format {
+    /// file versions 1 to 3
+    Legacy,
+    Current,
+}
+
+/// A presentation from either TLSNotary version
+enum Presentation {
+    Legacy(legacy::Presentation),
+    Current(current::Presentation),
+}
+
+impl Presentation {
+    fn signer(&self) -> Signer<'_> {
+        match self {
+            Self::Legacy(p) => p.signer(),
+            Self::Current(p) => p.signer(),
+        }
+    }
+
+    fn verify(self, roots: &RootCertStore) -> Result<Session, ProofError> {
+        match self {
+            Self::Legacy(p) => p.verify(roots),
+            Self::Current(p) => p.verify(roots),
+        }
     }
 }
 
 impl Proof {
-    pub fn new(presentation: Presentation) -> Self {
+    pub fn new(presentation: tlsn_attestation::presentation::Presentation) -> Self {
         let encoded = bincode::serialize(&presentation).expect("presentation serializes");
         Self {
-            presentation,
+            presentation: Presentation::Current(presentation.into()),
             encoded,
             timestamp: None,
         }
@@ -149,15 +160,23 @@ impl Proof {
         out.extend(self.timestamp.iter().flatten());
     }
 
-    fn decode(body: &[u8]) -> Result<Self, ProofError> {
+    fn decode(body: &[u8], format: Format) -> Result<Self, ProofError> {
         let (len, rest) = split_length(body)?;
         let (encoded, token) = rest.split_at_checked(len).ok_or(ProofError::Truncated)?;
-        Self::parse(encoded, (!token.is_empty()).then(|| token.to_vec()))
+        Self::parse(encoded, (!token.is_empty()).then(|| token.to_vec()), format)
     }
 
-    fn parse(encoded: &[u8], timestamp: Option<Vec<u8>>) -> Result<Self, ProofError> {
+    fn parse(
+        encoded: &[u8],
+        timestamp: Option<Vec<u8>>,
+        format: Format,
+    ) -> Result<Self, ProofError> {
+        let presentation = match format {
+            Format::Legacy => Presentation::Legacy(legacy::Presentation::decode(encoded)?),
+            Format::Current => Presentation::Current(current::Presentation::decode(encoded)?),
+        };
         Ok(Self {
-            presentation: bincode::deserialize(encoded)?,
+            presentation,
             encoded: encoded.to_vec(),
             timestamp,
         })
@@ -165,7 +184,11 @@ impl Proof {
 
     /// Hex public key of the notary that signed this proof
     pub fn notary(&self) -> String {
-        hex::encode(&self.presentation.verifying_key().data)
+        hex::encode(self.presentation.signer().key)
+    }
+
+    fn signed_by(&self, key: &PublicKey) -> bool {
+        key.matches(&self.presentation.signer())
     }
 
     /// SHA-256 of the presentation, what a timestamp covers
@@ -187,7 +210,7 @@ impl Proof {
         let notary = trust
             .notaries
             .iter()
-            .find(|key| key.matches(self.presentation.verifying_key()))
+            .find(|key| self.signed_by(key))
             .cloned()
             .ok_or_else(|| ProofError::UntrustedNotary(self.notary()))?;
         let stamp = self
@@ -196,34 +219,12 @@ impl Proof {
             .map(|token| timestamp::verify(token, &self.digest(), &trust.tsa_roots))
             .transpose()?;
 
-        let provider = CryptoProvider {
-            cert: ServerCertVerifier::new(&trust.tls_roots)
-                .map_err(|e| ProofError::Invalid(e.to_string()))?,
-            ..Default::default()
-        };
-        let PresentationOutput {
-            server_name,
-            connection_info,
-            transcript,
-            ..
-        } = self
-            .presentation
-            .verify(&provider)
-            .map_err(|e| presentation_error(&e))?;
-
-        let server = server_name
-            .ok_or_else(|| ProofError::Invalid("server identity not proven".into()))?
-            .to_string();
-        let transcript = transcript.ok_or(ProofError::Redacted)?;
-        if !transcript.is_complete() {
-            return Err(ProofError::Redacted);
-        }
-        let request = transcript
-            .sent_unsafe(transcript.len_sent())
-            .map_err(|e| ProofError::Invalid(e.to_string()))?;
-        let response = transcript
-            .received_unsafe(transcript.len_received())
-            .map_err(|e| ProofError::Invalid(e.to_string()))?;
+        let Session {
+            server,
+            time,
+            sent: request,
+            received: response,
+        } = self.presentation.verify(&trust.tls_roots)?;
 
         let http = HttpTranscript::parse(&Transcript::new(request.clone(), response.clone()))
             .map_err(|e| ProofError::NotHttp(e.to_string()))?;
@@ -259,7 +260,7 @@ impl Proof {
             .as_ref()
             .map(|b| b.content_data().into_owned())
             .unwrap_or_default();
-        let time = i64::try_from(connection_info.time)
+        let time = i64::try_from(time)
             .ok()
             .and_then(|secs| DateTime::from_timestamp(secs, 0))
             .ok_or_else(|| ProofError::Invalid("time out of range".into()))?;
@@ -349,11 +350,6 @@ impl Capture {
 
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
-        if let [proof] = self.proofs.as_slice() {
-            out.extend_from_slice(&2u16.to_be_bytes());
-            proof.encode(&mut out);
-            return out;
-        }
         out.extend_from_slice(&VERSION.to_be_bytes());
         out.extend_from_slice(&length(self.proofs.len()));
         for proof in &self.proofs {
@@ -368,16 +364,22 @@ impl Capture {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ProofError> {
         let rest = bytes.strip_prefix(MAGIC).ok_or(ProofError::NotOathcap)?;
         let (version, rest) = rest.split_first_chunk::<2>().ok_or(ProofError::Truncated)?;
-        let proofs = match u16::from_be_bytes(*version) {
-            1 => vec![Proof::parse(rest, None)?],
-            2 => vec![Proof::decode(rest)?],
-            3 => {
+        let version = u16::from_be_bytes(*version);
+        let format = match version {
+            1..=3 => Format::Legacy,
+            VERSION => Format::Current,
+            other => return Err(ProofError::UnsupportedVersion(other)),
+        };
+        let proofs = match version {
+            1 => vec![Proof::parse(rest, None, format)?],
+            2 => vec![Proof::decode(rest, format)?],
+            _ => {
                 let (count, mut rest) = split_length(rest)?;
                 let mut proofs = Vec::new();
                 for _ in 0..count {
                     let (len, after) = split_length(rest)?;
                     let (body, after) = after.split_at_checked(len).ok_or(ProofError::Truncated)?;
-                    proofs.push(Proof::decode(body)?);
+                    proofs.push(Proof::decode(body, format)?);
                     rest = after;
                 }
                 if proofs.is_empty() {
@@ -385,7 +387,6 @@ impl Capture {
                 }
                 proofs
             }
-            other => return Err(ProofError::UnsupportedVersion(other)),
         };
         Ok(Self { proofs })
     }
@@ -396,10 +397,7 @@ impl Capture {
         let mut proofs: Vec<Verified> = Vec::new();
         let mut untrusted = Vec::new();
         for proof in self.proofs {
-            let trusted = trust
-                .notaries
-                .iter()
-                .any(|key| key.matches(proof.presentation.verifying_key()));
+            let trusted = trust.notaries.iter().any(|key| proof.signed_by(key));
             if trusted {
                 proofs.push(proof.verify(trust)?);
             } else {
@@ -475,6 +473,21 @@ mod tests {
     }
 
     #[test]
+    fn a_real_tls13_capture_verifies() {
+        let bytes = include_bytes!("../../../tests/data/usagov-tls13.oathcap");
+        assert_eq!(bytes[8..10], VERSION.to_be_bytes());
+        let capture = Capture::from_bytes(bytes)
+            .unwrap()
+            .verify(&trust())
+            .unwrap();
+        let verified = capture.primary();
+        assert_eq!(verified.url, "https://www.usa.gov/");
+        assert_eq!(verified.status, 200);
+        assert_eq!(verified.body.len(), 47948);
+        assert!(verified.stamp.is_some());
+    }
+
+    #[test]
     fn a_real_two_notary_capture_verifies() {
         let bytes = include_bytes!("../../../tests/data/usagov-two.oathcap");
         let keys: Vec<PublicKey> = include_str!("../../../tests/data/usagov-two.pub")
@@ -491,6 +504,40 @@ mod tests {
         assert!(capture.same_body());
         assert!(capture.proofs.iter().all(|p| p.stamp.is_some()));
         assert_eq!(capture.primary().url, "https://www.usa.gov/");
+    }
+
+    #[test]
+    fn version_one_files_still_verify() {
+        // v2 is magic, version, length, presentation, token; v1 is magic,
+        // version, presentation
+        let len = u32::from_be_bytes(USAGOV[10..14].try_into().unwrap()) as usize;
+        let mut v1 = USAGOV[..8].to_vec();
+        v1.extend_from_slice(&1u16.to_be_bytes());
+        v1.extend_from_slice(&USAGOV[14..14 + len]);
+
+        let verified = Capture::from_bytes(&v1)
+            .unwrap()
+            .verify(&trust())
+            .unwrap()
+            .proofs
+            .remove(0);
+        assert_eq!(verified.url, "https://www.usa.gov/");
+        assert!(verified.stamp.is_none());
+    }
+
+    #[test]
+    fn old_presentations_are_not_read_as_version_four() {
+        // the usa.gov proof as it is, in a version 4 frame
+        let body = &USAGOV[10..];
+        let mut relabelled = MAGIC.to_vec();
+        relabelled.extend_from_slice(&4u16.to_be_bytes());
+        relabelled.extend_from_slice(&1u32.to_be_bytes());
+        relabelled.extend_from_slice(&length(body.len()));
+        relabelled.extend_from_slice(body);
+        assert!(matches!(
+            Capture::from_bytes(&relabelled),
+            Err(ProofError::Corrupt(_))
+        ));
     }
 
     #[test]
@@ -528,10 +575,10 @@ mod tests {
             Err(ProofError::Truncated)
         ));
         let mut future = MAGIC.to_vec();
-        future.extend_from_slice(&4u16.to_be_bytes());
+        future.extend_from_slice(&5u16.to_be_bytes());
         assert!(matches!(
             Capture::from_bytes(&future),
-            Err(ProofError::UnsupportedVersion(4))
+            Err(ProofError::UnsupportedVersion(5))
         ));
         let mut short = MAGIC.to_vec();
         short.extend_from_slice(&2u16.to_be_bytes());
