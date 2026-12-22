@@ -1,4 +1,5 @@
 use std::{
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -15,7 +16,7 @@ use oathcap::{
     capture::{self, Target},
     key::{PublicKey, SigningKey},
     notary::Notary,
-    proof::{Trust, Verified},
+    proof::{Trust, Verified, VerifiedCapture},
     text,
     timestamp::{self, TsaRoots},
     watch::{self, Outcome, Settings},
@@ -48,7 +49,7 @@ enum Command {
         #[arg(long, default_value_t = 4096)]
         max_recv_kib: usize,
     },
-    /// Capture a page through a notary
+    /// Capture a page through one or more notaries
     Capture {
         url: String,
         /// Output file
@@ -109,9 +110,10 @@ enum Command {
 
 #[derive(Args)]
 struct CaptureArgs {
-    /// Notary address, host:port
-    #[arg(long, default_value = "127.0.0.1:7047")]
-    notary: String,
+    /// Notary address, host:port. Repeat it to capture through several
+    /// notaries in turn.
+    #[arg(long = "notary", default_value = "127.0.0.1:7047")]
+    notaries: Vec<String>,
     /// Largest response to allow for, in KiB. Costs nothing unused.
     #[arg(long, default_value_t = 2048)]
     max_recv_kib: usize,
@@ -141,13 +143,23 @@ struct TrustArgs {
     /// Notary public key to trust, repeatable
     #[arg(long = "notary-key", required = true)]
     notary_keys: Vec<PublicKey>,
+    /// How many of those notaries must have signed a capture
+    #[arg(long, default_value = "1")]
+    require: NonZeroUsize,
     #[command(flatten)]
     tsa_roots: TsaRootArgs,
 }
 
 impl TrustArgs {
     fn trust(&self) -> Result<Trust> {
+        if self.require.get() > self.notary_keys.len() {
+            bail!(
+                "--require {} needs at least that many --notary-key",
+                self.require
+            );
+        }
         Ok(Trust {
+            require: self.require,
             tsa_roots: self.tsa_roots.roots()?,
             ..Trust::new(self.notary_keys.clone())
         })
@@ -231,21 +243,9 @@ async fn main() -> Result<()> {
         } => capture_one(&url, &out, &capture, &tsa_roots.roots()?).await?,
         Command::Verify { file, trust, body } => {
             let verified = watch::load(&file, &trust.trust()?)?;
-            println!("verified   {}", verified.url);
-            println!("status     {}", verified.status);
-            println!("time       {}  (notary)", verified.time.to_rfc3339());
-            match &verified.stamp {
-                Some(stamp) => println!(
-                    "timestamp  {}  ({})",
-                    stamp.time.to_rfc3339(),
-                    stamp.authority
-                ),
-                None => println!("timestamp  none"),
-            }
-            println!("notary     {}", verified.notary);
-            println!("body       {} bytes", verified.body.len());
+            print_verified(&verified);
             if let Some(path) = body {
-                std::fs::write(&path, &verified.body)
+                std::fs::write(&path, &verified.primary().body)
                     .with_context(|| format!("can't write {}", path.display()))?;
             }
         }
@@ -259,7 +259,7 @@ async fn main() -> Result<()> {
         } => {
             let targets = targets(&urls, urls_file.as_deref())?;
             let settings = Settings {
-                notary: capture.notary.clone(),
+                notaries: capture.notaries.clone(),
                 trust: trust.trust()?,
                 limits: capture.limits(),
                 tsa: capture.tsa().map(ToOwned::to_owned),
@@ -292,25 +292,69 @@ async fn capture_one(url: &str, out: &Path, args: &CaptureArgs, roots: &TsaRoots
     }
     let target = Target::parse(url)?;
     let started = Instant::now();
-    let mut proof = capture::capture_tcp(&args.notary, &target, args.limits()).await?;
+    let limits = args.limits();
+    let (mut capture, missed) = capture::capture_each(&args.notaries, |notary| {
+        let target = &target;
+        async move { capture::capture_tcp(&notary, target, limits).await }
+    })
+    .await?;
     let unstamped = match args.tsa() {
-        Some(tsa) => capture::stamp(&mut proof, tsa, roots).await.err(),
+        Some(tsa) => capture::stamp_each(&mut capture, tsa, roots).await.err(),
         None => None,
     };
-    let bytes = proof.to_bytes();
+    let bytes = capture.to_bytes();
     std::fs::write(out, &bytes).with_context(|| format!("can't write {}", out.display()))?;
     eprintln!(
-        "captured {target} in {:.1}s, {} bytes written to {}, notary {}",
+        "captured {target} in {:.1}s, {} bytes written to {}",
         started.elapsed().as_secs_f64(),
         bytes.len(),
         out.display(),
-        proof.notary()
     );
-    // the capture can't be redone later, so it's kept even without a timestamp
+    for proof in capture.proofs() {
+        eprintln!("notary {}", proof.notary());
+    }
+    // the capture can't be redone later, so it's kept with whatever it got
+    for m in &missed {
+        eprintln!(
+            "WARNING: no capture from notary {}: {:#}",
+            m.notary, m.error
+        );
+    }
     if let Some(e) = unstamped {
         eprintln!("WARNING: saved without a timestamp: {e:#}");
     }
     Ok(())
+}
+
+fn print_verified(capture: &VerifiedCapture) {
+    let primary = capture.primary();
+    println!("verified   {}", primary.url);
+    println!("status     {}", primary.status);
+    for proof in &capture.proofs {
+        println!("notary     {}", proof.notary);
+        println!("  time       {}", proof.time.to_rfc3339());
+        match &proof.stamp {
+            Some(stamp) => println!(
+                "  timestamp  {}  ({})",
+                stamp.time.to_rfc3339(),
+                stamp.authority
+            ),
+            None => println!("  timestamp  none"),
+        }
+    }
+    for key in &capture.untrusted {
+        println!("untrusted  {key}  (not counted)");
+    }
+    let agreement = match watch::disagreement(capture) {
+        _ if capture.proofs.len() == 1 => String::new(),
+        None if capture.same_body() => ", identical from every notary".to_owned(),
+        None => ", same readable text from every notary".to_owned(),
+        Some(changes) => format!(
+            ", readable text differs between notaries by +{} -{} lines",
+            changes.added, changes.removed
+        ),
+    };
+    println!("body       {} bytes{agreement}", primary.body.len());
 }
 
 fn targets(urls: &[String], urls_file: Option<&Path>) -> Result<Vec<Target>> {
@@ -347,21 +391,24 @@ fn history(target: &Target, archive: &Archive, trust: &Trust) -> Result<()> {
                 continue;
             }
         };
+        let notaries = current.proofs.len();
+        let stamped = if current.proofs.iter().all(|p| p.stamp.is_some()) {
+            "stamped"
+        } else {
+            "unstamped"
+        };
+        let current = current.proofs.into_iter().next().expect("never empty");
         let change = match previous.as_ref().map(|p| watch::compare(p, &current)) {
             None => "first".to_owned(),
             Some(Outcome::Changed { status, text }) => watch::describe_change(status, text),
             Some(_) => "unchanged".to_owned(),
         };
-        let stamped = if current.stamp.is_some() {
-            "stamped"
-        } else {
-            "unstamped"
-        };
         println!(
-            "{}  {}  {:>8} bytes  {stamped}  {change}  {name}",
+            "{}  {}  {:>8} bytes  {notaries} {}  {stamped}  {change}  {name}",
             current.time.to_rfc3339(),
             current.status,
             current.body.len(),
+            if notaries == 1 { "notary" } else { "notaries" },
         );
         previous = Some(current);
     }
@@ -369,8 +416,8 @@ fn history(target: &Target, archive: &Archive, trust: &Trust) -> Result<()> {
 }
 
 fn diff(old: &Path, new: &Path, trust: &Trust, source: bool) -> Result<()> {
-    let old = watch::load(old, trust)?;
-    let new = watch::load(new, trust)?;
+    let old = watch::load(old, trust)?.proofs.swap_remove(0);
+    let new = watch::load(new, trust)?.proofs.swap_remove(0);
     if old.url != new.url {
         bail!(
             "captures are of different pages: {} and {}",

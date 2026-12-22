@@ -10,7 +10,7 @@ use crate::{
     Limits,
     archive::{self, Archive},
     capture::{self, Target},
-    proof::{Proof, Trust, Verified},
+    proof::{Capture, Proof, Trust, Verified, VerifiedCapture},
     text::{self, Changes},
 };
 
@@ -35,7 +35,7 @@ pub enum Outcome {
 
 pub struct Recorded {
     pub path: PathBuf,
-    pub verified: Verified,
+    pub verified: VerifiedCapture,
     pub outcome: Outcome,
 }
 
@@ -44,26 +44,27 @@ pub struct Recorded {
 pub fn record(
     archive: &Archive,
     target: &Target,
-    proof: &Proof,
+    capture: &Capture,
     trust: &Trust,
 ) -> Result<Recorded> {
-    let bytes = proof.to_bytes();
-    let verified = Proof::from_bytes(&bytes)?
+    let bytes = capture.to_bytes();
+    let verified = Capture::from_bytes(&bytes)?
         .verify(trust)
         .context("new capture doesn't verify")?;
-    if verified.url != target.to_string() {
-        bail!("capture is of {}, expected {target}", verified.url);
+    let primary = verified.primary();
+    if primary.url != target.to_string() {
+        bail!("capture is of {}, expected {target}", primary.url);
     }
 
     let outcome = match archive.versions(target)?.last() {
         None => Outcome::First,
         Some(previous) => match load(previous, trust) {
-            Ok(previous) => compare(&previous, &verified),
+            Ok(previous) => compare(previous.primary(), primary),
             Err(e) => Outcome::PreviousInvalid(format!("{}: {e:#}", archive::file_name(previous))),
         },
     };
     let path = archive
-        .store(target, verified.time, &bytes)
+        .store(target, primary.time, &bytes)
         .context("can't store capture")?;
     Ok(Recorded {
         path,
@@ -72,9 +73,9 @@ pub fn record(
     })
 }
 
-pub fn load(path: &std::path::Path, trust: &Trust) -> Result<Verified> {
+pub fn load(path: &std::path::Path, trust: &Trust) -> Result<VerifiedCapture> {
     let bytes = std::fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
-    Ok(Proof::from_bytes(&bytes)?.verify(trust)?)
+    Ok(Capture::from_bytes(&bytes)?.verify(trust)?)
 }
 
 pub fn compare(old: &Verified, new: &Verified) -> Outcome {
@@ -91,8 +92,22 @@ pub fn readable(verified: &Verified) -> String {
     text::readable(&verified.body, verified.content_type.as_deref())
 }
 
+/// How the readable text from the other notaries differs from the first
+/// one's, none when they all agree
+pub fn disagreement(capture: &VerifiedCapture) -> Option<Changes> {
+    let first = readable(capture.primary());
+    let mut total = Changes::default();
+    for other in &capture.proofs[1..] {
+        let changes = text::changes(&first, &readable(other));
+        total.added += changes.added;
+        total.removed += changes.removed;
+    }
+    (!total.is_empty()).then_some(total)
+}
+
 pub struct Settings {
-    pub notary: String,
+    /// captured through each in turn
+    pub notaries: Vec<String>,
     pub trust: Trust,
     pub limits: Limits,
     /// timestamp authority URL, none to skip timestamps
@@ -140,27 +155,36 @@ pub async fn run(targets: &[Target], archive: &Archive, settings: &Settings) -> 
 async fn round(targets: &[Target], archive: &Archive, settings: &Settings) -> usize {
     let mut failed = 0;
     for target in targets {
-        let mut proof = match capture_with_retries(target, settings).await {
-            Ok(proof) => proof,
+        let captured = capture::capture_each(&settings.notaries, |notary| {
+            capture_with_retries(notary, target, settings)
+        })
+        .await;
+        let (mut capture, missed) = match captured {
+            Ok(captured) => captured,
             Err(e) => {
                 println!("{target}  FAILED  {e:#}");
                 failed += 1;
                 continue;
             }
         };
-        let unstamped = match &settings.tsa {
-            Some(tsa) => capture::stamp(&mut proof, tsa, &settings.trust.tsa_roots)
-                .await
-                .err()
-                .map(|e| format!("{e:#}")),
-            None => None,
-        };
-        match record(archive, target, &proof, &settings.trust) {
+        let mut warnings: Vec<String> = missed
+            .iter()
+            .map(|m| format!("  NO CAPTURE FROM {} ({:#})", m.notary, m.error))
+            .collect();
+        if let Some(tsa) = &settings.tsa
+            && let Err(e) = capture::stamp_each(&mut capture, tsa, &settings.trust.tsa_roots).await
+        {
+            warnings.push(format!("  NO TIMESTAMP ({e:#})"));
+        }
+        match record(archive, target, &capture, &settings.trust) {
             Ok(recorded) => {
-                let warning = unstamped
-                    .map(|reason| format!("  NO TIMESTAMP ({reason})"))
-                    .unwrap_or_default();
-                println!("{}{warning}", summary(target, &recorded));
+                if let Some(changes) = disagreement(&recorded.verified) {
+                    warnings.push(format!(
+                        "  NOTARIES DISAGREE, +{} -{} lines",
+                        changes.added, changes.removed
+                    ));
+                }
+                println!("{}{}", summary(target, &recorded), warnings.concat());
             }
             Err(e) => {
                 println!("{target}  FAILED  {e:#}");
@@ -171,10 +195,14 @@ async fn round(targets: &[Target], archive: &Archive, settings: &Settings) -> us
     failed
 }
 
-async fn capture_with_retries(target: &Target, settings: &Settings) -> Result<Proof> {
+async fn capture_with_retries(
+    notary: String,
+    target: &Target,
+    settings: &Settings,
+) -> Result<Proof> {
     let mut delays = RETRY_DELAYS.iter();
     loop {
-        match capture::capture_tcp(&settings.notary, target, settings.limits).await {
+        match capture::capture_tcp(&notary, target, settings.limits).await {
             Ok(proof) => return Ok(proof),
             Err(e) => match delays.next() {
                 Some(delay) => {
@@ -196,7 +224,7 @@ fn summary(target: &Target, recorded: &Recorded) -> String {
     };
     format!(
         "{target}  {}  {what}  {}",
-        recorded.verified.status,
+        recorded.verified.primary().status,
         recorded.path.display()
     )
 }

@@ -45,9 +45,9 @@ oathcap verify usa.oathcap --notary-key 04a1b2... --body usa.html
 ```
 verified   https://www.usa.gov/
 status     200
-time       2026-12-15T14:55:07+00:00  (notary)
-timestamp  2026-12-15T14:55:09+00:00  (CN=DigiCert SHA256 RSA4096 Timestamp Responder 2026 1,O=DigiCert\, Inc.,C=US)
 notary     04a1b2...
+  time       2026-12-15T14:55:07+00:00
+  timestamp  2026-12-15T14:55:09+00:00  (CN=DigiCert SHA256 RSA4096 Timestamp Responder 2026 1,O=DigiCert\, Inc.,C=US)
 body       47765 bytes
 ```
 
@@ -89,8 +89,8 @@ oathcap history https://www.timeanddate.com/worldclock/ --archive archive --nota
 ```
 
 ```
-2026-12-15T14:25:47+00:00  200     68357 bytes  first  20261215T142547Z.oathcap
-2026-12-15T14:26:26+00:00  200     69127 bytes  CHANGED, +40 -40 lines  20261215T142626Z.oathcap
+2026-12-15T14:25:47+00:00  200     68357 bytes  1 notary  unstamped  first  20261215T142547Z.oathcap
+2026-12-15T14:26:26+00:00  200     69127 bytes  1 notary  unstamped  CHANGED, +40 -40 lines  20261215T142626Z.oathcap
 ```
 
 Show what changed between two captures. Add `--source` to compare the HTML
@@ -147,6 +147,47 @@ A capture shows that a notary signed it. Whether anyone believes it depends on
 whether they trust that notary. If you run the notary for your own captures,
 readers have to take your word for it. Use a notary run by a person or
 organization your readers already trust, and keep the key file private.
+
+### More than one notary
+
+A single TLS connection can only have one notary, so to get several signatures
+oathcap fetches the page once through each notary, in turn, and keeps every
+proof in one file:
+
+```sh
+oathcap capture https://www.usa.gov/ -o usa.oathcap \
+  --notary notary.example.org:7047 --notary 127.0.0.1:7047
+```
+
+A reader who trusts either notary can check the file. `--require` says how many
+of the keys you pass must have signed it:
+
+```sh
+oathcap verify usa.oathcap --notary-key 04a1b2... --notary-key 04c3d4... --require 2
+```
+
+```
+verified   https://www.usa.gov/
+status     200
+notary     04a1b2...
+  time       2026-12-22T14:58:53+00:00
+  timestamp  2026-12-22T14:58:58+00:00  (CN=DigiCert SHA256 RSA4096 Timestamp Responder 2026 1,O=DigiCert\, Inc.,C=US)
+notary     04c3d4...
+  time       2026-12-22T14:58:56+00:00
+  timestamp  2026-12-22T14:58:58+00:00  (CN=DigiCert SHA256 RSA4096 Timestamp Responder 2026 1,O=DigiCert\, Inc.,C=US)
+body       47948 bytes, identical from every notary
+```
+
+- Every proof from a notary you trust has to verify. One that doesn't fails the
+  whole file.
+- Notaries you didn't pass are listed as `untrusted` and not counted.
+- The notaries fetched the page a few seconds apart, so a page that changes on
+  every request can differ between them. `verify` says so and how many lines of
+  readable text differ. The body shown and saved is the first trusted notary's.
+- If one notary can't be reached, `capture` and `watch` keep the proofs from
+  the others and print a warning.
+- A file with one notary is written in the same format as before, so older
+  oathcap builds still read it. Files with several need this version.
 
 ## Timestamps
 

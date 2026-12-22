@@ -31,7 +31,7 @@ use tlsn::{
 
 use crate::{
     Limits,
-    proof::Proof,
+    proof::{Capture, Proof},
     timestamp::{self, TsaRoots},
     wire,
 };
@@ -240,13 +240,56 @@ pub async fn capture_tcp(notary: &str, target: &Target, limits: Limits) -> Resul
     .with_context(|| format!("capture of {target} failed"))
 }
 
-/// Adds a timestamp from the authority at `tsa` to the proof
-pub async fn stamp(proof: &mut Proof, tsa: &str, roots: &TsaRoots) -> Result<()> {
-    let token = timestamp::request(tsa, &proof.digest(), roots)
-        .await
-        .with_context(|| format!("timestamp from {tsa} failed"))?;
-    proof.set_timestamp(token);
-    Ok(())
+/// A notary that couldn't take part in a capture
+pub struct Missed {
+    pub notary: String,
+    pub error: anyhow::Error,
+}
+
+/// Captures the target through each notary in turn, with `one` doing a
+/// single capture. Fails only if every notary failed.
+pub async fn capture_each<F, Fut>(notaries: &[String], mut one: F) -> Result<(Capture, Vec<Missed>)>
+where
+    F: FnMut(String) -> Fut,
+    Fut: Future<Output = Result<Proof>>,
+{
+    let mut capture: Option<Capture> = None;
+    let mut missed = Vec::new();
+    for notary in notaries {
+        match one(notary.clone()).await {
+            Ok(proof) => match capture.as_mut() {
+                Some(capture) => capture.add(proof),
+                None => capture = Some(proof.into()),
+            },
+            Err(error) => missed.push(Missed {
+                notary: notary.clone(),
+                error,
+            }),
+        }
+    }
+    match capture {
+        Some(capture) => Ok((capture, missed)),
+        None => Err(missed
+            .into_iter()
+            .map(|m| m.error)
+            .next()
+            .unwrap_or_else(|| anyhow!("no notaries given"))),
+    }
+}
+
+/// Adds a timestamp from the authority at `tsa` to every proof. Proofs that
+/// couldn't be stamped are left as they are and the first failure returned.
+pub async fn stamp_each(capture: &mut Capture, tsa: &str, roots: &TsaRoots) -> Result<()> {
+    let mut first_error = None;
+    for proof in capture.proofs_mut() {
+        match timestamp::request(tsa, &proof.digest(), roots).await {
+            Ok(token) => proof.set_timestamp(token),
+            Err(e) => {
+                first_error.get_or_insert(e.context(format!("timestamp from {tsa} failed")));
+            }
+        }
+    }
+    first_error.map_or(Ok(()), Err)
 }
 
 /// Sends the GET and reads the whole response, so the TLS session runs to its end

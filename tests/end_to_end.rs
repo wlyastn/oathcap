@@ -6,7 +6,7 @@ use common::{LIMITS, capture_path, notary, trust};
 use oathcap::{
     Limits,
     key::SigningKey,
-    proof::{Proof, ProofError, Trust},
+    proof::{Capture, ProofError, Trust},
     timestamp::TimestampError,
 };
 use tlsn::webpki::RootCertStore;
@@ -18,11 +18,13 @@ async fn captures_and_verifies_a_page() {
         .await
         .unwrap();
 
-    let bytes = proof.to_bytes();
-    let verified = Proof::from_bytes(&bytes)
+    let bytes = Capture::from(proof).to_bytes();
+    let verified = Capture::from_bytes(&bytes)
         .unwrap()
         .verify(&trust(&notary))
-        .unwrap();
+        .unwrap()
+        .proofs
+        .remove(0);
 
     assert_eq!(verified.url, "https://test-server.io/formats/html");
     assert_eq!(verified.status, 200);
@@ -74,6 +76,7 @@ async fn rejects_an_edited_page() {
     let notary = notary(LIMITS);
     let mut bytes = capture_path(&notary, "/formats/html", LIMITS)
         .await
+        .map(Capture::from)
         .unwrap()
         .to_bytes();
     let needle = b"Herman Melville";
@@ -83,7 +86,7 @@ async fn rejects_an_edited_page() {
         .expect("page text is in the file");
     bytes[at] = b'S';
 
-    let result = Proof::from_bytes(&bytes).unwrap().verify(&trust(&notary));
+    let result = Capture::from_bytes(&bytes).unwrap().verify(&trust(&notary));
     assert!(matches!(result, Err(ProofError::Edited)), "{result:?}");
 }
 
@@ -123,6 +126,7 @@ async fn version_one_files_still_verify() {
     let notary = notary(LIMITS);
     let v2 = capture_path(&notary, "/formats/html", LIMITS)
         .await
+        .map(Capture::from)
         .unwrap()
         .to_bytes();
     // v2 is magic, version, length, presentation; v1 is magic, version, presentation
@@ -131,10 +135,12 @@ async fn version_one_files_still_verify() {
     v1.extend_from_slice(&1u16.to_be_bytes());
     v1.extend_from_slice(&v2[14..14 + len]);
 
-    let verified = Proof::from_bytes(&v1)
+    let verified = Capture::from_bytes(&v1)
         .unwrap()
         .verify(&trust(&notary))
-        .unwrap();
+        .unwrap()
+        .proofs
+        .remove(0);
     assert_eq!(verified.status, 200);
     assert!(verified.stamp.is_none());
 }
@@ -148,9 +154,11 @@ async fn a_timestamp_survives_the_file_and_must_cover_the_capture() {
     // a real DigiCert token, but over some other data
     proof.set_timestamp(include_bytes!("data/digicert.tsr.token").to_vec());
 
-    let reread = Proof::from_bytes(&proof.to_bytes()).unwrap();
-    assert!(reread.has_timestamp());
-    assert_eq!(reread.digest(), proof.digest());
+    let digest = proof.digest();
+
+    let reread = Capture::from_bytes(&Capture::from(proof).to_bytes()).unwrap();
+    assert!(reread.proofs()[0].has_timestamp());
+    assert_eq!(reread.proofs()[0].digest(), digest);
     assert!(matches!(
         reread.verify(&trust(&notary)),
         Err(ProofError::Timestamp(TimestampError::WrongData))
