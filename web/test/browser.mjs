@@ -27,9 +27,19 @@ const CHROME =
 const OWN_FILES = ["/", "/app.js", "/pkg/oathcap_web.js", "/pkg/oathcap_web_bg.wasm"];
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
 
+// chrome sends every request through this server as a proxy, so one for any
+// other host, from any frame or process, is seen here and refused
 const requested = [];
+const elsewhere = [];
 const server = createServer((request, response) => {
-  const path = new URL(request.url, "http://x").pathname;
+  const url = new URL(request.url, `http://${request.headers.host}`);
+  if (url.host !== `127.0.0.1:${server.address().port}`) {
+    elsewhere.push(url.href);
+    response.writeHead(403);
+    response.end();
+    return;
+  }
+  const path = url.pathname;
   requested.push(path);
   const file = normalize(join(root, path === "/" ? "index.html" : path));
   try {
@@ -42,6 +52,10 @@ const server = createServer((request, response) => {
     response.end();
   }
 });
+server.on("connect", (request, socket) => {
+  elsewhere.push(`https://${request.url}`);
+  socket.destroy();
+});
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
@@ -52,6 +66,9 @@ const chrome = spawn(
     "--headless=new",
     "--remote-debugging-port=0",
     `--user-data-dir=${profile}`,
+    `--proxy-server=${origin}`,
+    // loopback is exempt from the proxy unless this says otherwise
+    "--proxy-bypass-list=<-loopback>",
     "--no-first-run",
     "--no-default-browser-check",
     "about:blank",
@@ -65,11 +82,20 @@ try {
 
   await check("a valid capture verifies and fetches nothing", async () => {
     requested.length = 0;
+    elsewhere.length = 0;
     await page.load(origin, key, capture);
     const verdict = await page.text("#verdict");
     expect(verdict === "Verified", `verdict was ${JSON.stringify(verdict)}`);
     expect((await page.facts()).includes("URL: https://www.usa.gov/"), "URL not shown");
     expect(await page.eval(`!!document.querySelector("#view iframe[sandbox='']")`), "no sandboxed frame");
+    // chrome talks to google on its own, so only hosts the captured page names count
+    const named = new Set(
+      (await page.eval(`document.querySelector("#view iframe").srcdoc`))
+        .match(/\/\/[a-z0-9.-]+\.[a-z]{2,}/gi)
+        .map((ref) => ref.slice(2).toLowerCase()),
+    );
+    const leaked = elsewhere.filter((url) => named.has(new URL(url).hostname));
+    expect(leaked.length === 0, `captured page reached ${[...new Set(leaked)].join(", ")}`);
     const stray = requested.filter((path) => !OWN_FILES.includes(path));
     expect(stray.length === 0, `captured page requested ${stray.length} files, first ${stray[0]}`);
   });

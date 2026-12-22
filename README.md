@@ -239,8 +239,10 @@ load the WebAssembly from a `file://` URL. Any static host works too.
 `node web/test/browser.mjs` checks the built page in headless Chrome, including
 that a captured page can't fetch anything.
 
-The captured page shows without its images, styles and scripts. Those came from
-other requests, so they aren't in the proof and the page doesn't fetch them.
+The captured page shows without its images, styles, scripts and embedded pages.
+Those came from other requests, so they aren't in the proof and the page doesn't
+fetch them. It also drops resource hints like `preconnect`, which would otherwise
+open connections to trackers the page names. Save body gives the exact bytes.
 
 ## Limits
 

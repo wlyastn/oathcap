@@ -19,6 +19,25 @@ required.addEventListener("change", () => localStorage.setItem("oathcap-require"
 const CAPTURE_POLICY =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`;
 
+// resource hints and embedded documents make chrome connect even where the
+// content policy then blocks the load, and a refresh would navigate the
+// frame. None of them are part of a capture, so none survive into it.
+const HINTS = new Set(["preconnect", "dns-prefetch", "prefetch", "preload", "modulepreload", "prerender"]);
+
+function inert(html) {
+  // a parsed document doesn't load anything until it's shown
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  for (const link of doc.querySelectorAll("link[rel]")) {
+    if ([...link.relList].some((rel) => HINTS.has(rel.toLowerCase()))) link.remove();
+  }
+  for (const embedded of doc.querySelectorAll("iframe, frame, object, embed")) embedded.remove();
+  for (const meta of doc.querySelectorAll("meta[http-equiv]")) {
+    if (meta.httpEquiv.toLowerCase() === "refresh") meta.remove();
+  }
+  const doctype = doc.doctype ? new XMLSerializer().serializeToString(doc.doctype) : "";
+  return doctype + doc.documentElement.outerHTML;
+}
+
 const ready = init();
 let last = null;
 
@@ -108,7 +127,7 @@ function show(report, name) {
     frame.sandbox = "";
     // relative urls in a srcdoc frame resolve against this page, so without its own
     // policy the capture would fetch its css and scripts from wherever this is hosted
-    frame.srcdoc = CAPTURE_POLICY + text;
+    frame.srcdoc = CAPTURE_POLICY + inert(text);
     view.append(frame);
   } else {
     const pre = document.createElement("pre");
