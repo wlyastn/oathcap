@@ -9,7 +9,11 @@ use oathcap::{
     notary::Notary,
     proof::{Proof, Trust},
 };
-use tlsn::webpki::{CertificateDer, RootCertStore};
+use tlsn::{
+    connection::TlsVersion,
+    webpki::{CertificateDer, RootCertStore},
+};
+use tlsn_server_fixture::{BOTH_VERSIONS, SupportedProtocolVersion};
 use tlsn_server_fixture_certs::{CA_CERT_DER, SERVER_DOMAIN};
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
@@ -49,15 +53,37 @@ pub async fn capture_path(
     path: &str,
     limits: Limits,
 ) -> anyhow::Result<Proof> {
+    capture_over(notary, path, limits, BOTH_VERSIONS, TlsVersion::V1_2).await
+}
+
+/// Captures with `version` from a server that speaks only `offered`
+pub async fn capture_over(
+    notary: &Arc<Notary>,
+    path: &str,
+    limits: Limits,
+    offered: &'static [&'static SupportedProtocolVersion],
+    version: TlsVersion,
+) -> anyhow::Result<Proof> {
     let (notary_side, prover_side) = tokio::io::duplex(1 << 23);
     let notary_task = tokio::spawn({
         let notary = Arc::clone(notary);
         async move { Box::pin(notary.notarize(notary_side)).await }
     });
     let (client, server) = tokio::io::duplex(1 << 16);
-    tokio::spawn(tlsn_server_fixture::bind(server.compat()));
+    tokio::spawn(tlsn_server_fixture::bind_with_versions(
+        server.compat(),
+        offered,
+    ));
 
-    let proof = capture(prover_side, client, &target(path), fixture_roots(), limits).await;
+    let proof = capture(
+        prover_side,
+        client,
+        &target(path),
+        fixture_roots(),
+        limits,
+        version,
+    )
+    .await;
     let notarized = notary_task.await?;
     let proof = proof?;
     notarized?;

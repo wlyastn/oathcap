@@ -43,7 +43,7 @@ async fn two_notaries_verify_together() {
     let (a, b) = (notary(LIMITS), notary(LIMITS));
     let capture = captured_by(&[&a, &b], "/formats/html").await;
     let bytes = capture.to_bytes();
-    assert_eq!(bytes[8..10], 3u16.to_be_bytes());
+    assert_eq!(bytes[8..10], 4u16.to_be_bytes());
 
     let verified = Capture::from_bytes(&bytes)
         .unwrap()
@@ -60,10 +60,12 @@ async fn two_notaries_verify_together() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn one_notary_is_still_written_as_version_two() {
+async fn one_notary_is_written_as_version_four() {
     let a = notary(LIMITS);
     let capture = captured_by(&[&a], "/formats/html").await;
-    assert_eq!(capture.to_bytes()[8..10], 2u16.to_be_bytes());
+    let bytes = capture.to_bytes();
+    assert_eq!(bytes[8..10], 4u16.to_be_bytes());
+    assert_eq!(bytes[10..14], 1u32.to_be_bytes(), "a count of one proof");
 }
 
 #[tokio::test(flavor = "multi_thread")]

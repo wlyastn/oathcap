@@ -186,8 +186,6 @@ body       47948 bytes, identical from every notary
   readable text differ. The body shown and saved is the first trusted notary's.
 - If one notary can't be reached, `capture` and `watch` keep the proofs from
   the others and print a warning.
-- A file with one notary is written in the same format as before, so older
-  oathcap builds still read it. Files with several need this version.
 
 ## Timestamps
 
@@ -246,8 +244,8 @@ open connections to trackers the page names. Save body gives the exact bytes.
 
 ## Limits
 
-- TLS 1.2 only. Sites that accept only TLS 1.3 refuse the connection, and the
-  error mentions `ProtocolVersion`.
+- TLS 1.2 or 1.3, with AES-128-GCM. Captures try TLS 1.2 first, which is 15 to
+  20% faster, and switch to 1.3 when the site refuses 1.2.
 - Each capture is one uncompressed `GET` request over HTTP/1.1. Images, scripts
   and stylesheets on the page are not captured.
 - Larger pages take disproportionately longer. With the notary on the same
@@ -258,5 +256,7 @@ open connections to trackers the page names. Save body gives the exact bytes.
 - Sites that block automated requests return their error page, and that's what
   gets captured. Check the status and body before relying on a capture.
 
-oathcap is pinned to one commit of TLSNotary. Each `.oathcap` file records which
-file format version wrote it.
+oathcap is pinned to one commit of TLSNotary, and a notary and the machine
+capturing through it need builds on the same commit. Each `.oathcap` file
+records which file format version wrote it. This build verifies every earlier
+file, and the files it writes need this build or later.

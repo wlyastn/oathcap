@@ -18,6 +18,7 @@ const key = readFileSync(join(data, "usagov.pub"), "utf8").trim();
 const capture = readFileSync(join(data, "usagov.oathcap"));
 const twoKeys = readFileSync(join(data, "usagov-two.pub"), "utf8").trim();
 const twoCapture = readFileSync(join(data, "usagov-two.oathcap"));
+const tls13Capture = readFileSync(join(data, "usagov-tls13.oathcap"));
 
 const CHROME =
   process.env.CHROME ??
@@ -98,6 +99,13 @@ try {
     expect(leaked.length === 0, `captured page reached ${[...new Set(leaked)].join(", ")}`);
     const stray = requested.filter((path) => !OWN_FILES.includes(path));
     expect(stray.length === 0, `captured page requested ${stray.length} files, first ${stray[0]}`);
+  });
+
+  await check("a TLS 1.3 capture verifies", async () => {
+    await page.load(origin, key, tls13Capture);
+    const verdict = await page.text("#verdict");
+    expect(verdict === "Verified", `verdict was ${JSON.stringify(verdict)}`);
+    expect((await page.facts()).includes("URL: https://www.usa.gov/"), "URL not shown");
   });
 
   await check("an edited capture is rejected and shows no page", async () => {

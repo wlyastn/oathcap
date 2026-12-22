@@ -2,7 +2,7 @@
 
 use std::{fmt, str::FromStr};
 
-use tlsn_attestation::signing::{KeyAlgId, VerifyingKey};
+use crate::session::Signer;
 
 #[derive(Debug, thiserror::Error)]
 #[error("not a valid secp256r1 public key")]
@@ -18,8 +18,8 @@ impl PublicKey {
         uncompressed.then_some(Self(bytes)).ok_or(InvalidPublicKey)
     }
 
-    pub(crate) fn matches(&self, key: &VerifyingKey) -> bool {
-        key.alg == KeyAlgId::P256 && key.data == self.0
+    pub(crate) fn matches(&self, signer: &Signer) -> bool {
+        signer.p256 && signer.key == self.0
     }
 }
 

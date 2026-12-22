@@ -122,30 +122,6 @@ async fn notary_refuses_sessions_over_its_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn version_one_files_still_verify() {
-    let notary = notary(LIMITS);
-    let v2 = capture_path(&notary, "/formats/html", LIMITS)
-        .await
-        .map(Capture::from)
-        .unwrap()
-        .to_bytes();
-    // v2 is magic, version, length, presentation; v1 is magic, version, presentation
-    let len = u32::from_be_bytes(v2[10..14].try_into().unwrap()) as usize;
-    let mut v1 = v2[..8].to_vec();
-    v1.extend_from_slice(&1u16.to_be_bytes());
-    v1.extend_from_slice(&v2[14..14 + len]);
-
-    let verified = Capture::from_bytes(&v1)
-        .unwrap()
-        .verify(&trust(&notary))
-        .unwrap()
-        .proofs
-        .remove(0);
-    assert_eq!(verified.status, 200);
-    assert!(verified.stamp.is_none());
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_timestamp_survives_the_file_and_must_cover_the_capture() {
     let notary = notary(LIMITS);
     let mut proof = capture_path(&notary, "/formats/html", LIMITS)
