@@ -229,9 +229,11 @@ notary time, timestamp and the captured page. The file stays in the page. For
 timestamps it trusts only the bundled DigiCert root, so a capture stamped by
 another authority verifies with the CLI only.
 
-Building it needs `wasm-bindgen-cli` at the version in `Cargo.lock` and a clang
-that can target WebAssembly. `build.sh` stops and says so if yours can't. The one
-in [wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) can:
+It's hosted at https://wlyastn.github.io/oathcap/, rebuilt from `main` on every
+push. To build it yourself, you need `wasm-bindgen-cli` at the version in
+`Cargo.lock` and a clang that can target WebAssembly. `build.sh` stops and says
+so if yours can't. The one in
+[wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) can:
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.130

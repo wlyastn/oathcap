@@ -48,3 +48,27 @@ jobs:
       - run: cargo clippy -p oathcap-web --target wasm32-unknown-unknown -- -D warnings
       - run: web/build.sh
       - run: node web/test/browser.mjs
+
+      - name: Collect the site
+        if: github.event_name == 'push'
+        run: mkdir site && cp -r web/index.html web/app.js web/pkg site/
+
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name == 'push'
+        with:
+          path: site
+
+  pages:
+    if: github.event_name == 'push'
+    needs: [check, web]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency: pages
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
