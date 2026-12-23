@@ -5,10 +5,10 @@ given time. Anyone with the notary's public key can check the proof offline.
 Built on [TLSNotary](https://tlsnotary.org).
 
 Meant for pages that get quietly edited or taken down, where a screenshot is easy
-to dismiss.
+to dismiss. During a capture, a notary takes part in the TLS connection to the
+site and signs a record of it. The notary never sees the page content.
 
-During a capture, a notary takes part in the TLS connection to the site and signs
-a record of it. The notary never sees the page content.
+Check a capture in your browser: https://wlyastn.github.io/oathcap/
 
 ## Build
 
@@ -16,13 +16,12 @@ a record of it. The notary never sees the page content.
 cargo build --release
 ```
 
-rustup installs the Rust version pinned in `rust-toolchain.toml`. The first build
-downloads TLSNotary from GitHub and takes a few minutes.
+The first build downloads TLSNotary and takes a few minutes.
 
 ## Use
 
-Create a notary key and start a notary. The notary prints its public key on
-startup. Give that key to anyone who will verify your captures.
+Create a notary key and start a notary. It prints its public key on startup.
+Give that key to anyone who will verify your captures.
 
 ```sh
 oathcap keygen notary.key
@@ -35,8 +34,8 @@ Capture a page:
 oathcap capture https://www.usa.gov/ -o usa.oathcap --notary 127.0.0.1:7047
 ```
 
-Verify a capture. Pass the public key of each notary you accept. `--body` saves
-the page as the server sent it.
+Verify it with the public key of each notary you accept. `--body` saves the page
+as the server sent it.
 
 ```sh
 oathcap verify usa.oathcap --notary-key 04a1b2... --body usa.html
@@ -51,13 +50,12 @@ notary     04a1b2...
 body       47765 bytes
 ```
 
-Pages that return an error are saved as well. A capture with status 404 shows the
-server returned "not found" for that URL at that time.
+Error pages are saved too, with their status.
 
 ## Watch pages for changes
 
-`watch` captures a list of pages into an archive folder. Each capture is verified
-before it's saved, and compared with the previous one.
+`watch` captures a list of pages into an archive folder, verifies each capture
+and compares it with the previous one.
 
 ```sh
 oathcap watch https://www.usa.gov/ https://www.timeanddate.com/worldclock/ \
@@ -69,18 +67,13 @@ https://www.usa.gov/  200  unchanged  archive/www.usa.gov/root-8a5edab2/20261215
 https://www.timeanddate.com/worldclock/  200  CHANGED, +40 -40 lines  archive/www.timeanddate.com/worldclock-6aea3e9c/20261215T142626Z.oathcap
 ```
 
-- Without `--every` it captures each page once and exits. With it, it keeps going
-  until you press Ctrl-C. The shortest interval is 5 minutes.
-- `--urls-file` reads the URLs from a file, one per line.
-- A failed capture is retried after 15 seconds and again after 60, then reported
-  as `FAILED`.
-
-Every capture is kept, including unchanged ones, since those show the page still
-said the same thing later on.
-
-Changes are judged on the page's readable text, what's left after removing tags,
-scripts and styles. Plenty of sites change their HTML on every request (security
-tokens, ad code) without changing anything a reader sees.
+- Without `--every` it runs once. With it, it runs until Ctrl-C. The shortest
+  interval is 5 minutes.
+- `--urls-file` reads URLs from a file, one per line.
+- A failed capture is retried after 15 and 60 seconds, then reported as `FAILED`.
+- Unchanged captures are kept too, as proof the page still said the same thing.
+- Changes are judged on readable text, ignoring tags, scripts and styles, which
+  many sites change on every request.
 
 List the versions of a page:
 
@@ -93,8 +86,7 @@ oathcap history https://www.timeanddate.com/worldclock/ --archive archive --nota
 2026-12-15T14:26:26+00:00  200     69127 bytes  1 notary  unstamped  CHANGED, +40 -40 lines  20261215T142626Z.oathcap
 ```
 
-Show what changed between two captures. Add `--source` to compare the HTML
-instead of the readable text.
+Show what changed between two captures. `--source` compares the HTML instead.
 
 ```sh
 oathcap diff archive/www.timeanddate.com/worldclock-6aea3e9c/20261215T142547Z.oathcap \
@@ -109,66 +101,52 @@ oathcap diff archive/www.timeanddate.com/worldclock-6aea3e9c/20261215T142547Z.oa
 +[London]Tue 2:26:26pm
 ```
 
-`history` and `diff` verify every file they read. A file that fails verification
-is listed as `INVALID` with the reason.
+`history` and `diff` verify every file they read and mark failures `INVALID`
+with the reason.
 
 ## Example: watching terms of service
 
 [examples/terms.txt](examples/terms.txt) lists the terms of eleven services,
-including Apple, X, Netflix and Slack, and five government pages. A round of all
-16 takes about 5 minutes on a GitHub runner and adds about 2 MB to the archive:
+including Apple, X, Netflix and Slack, and five government pages. A round takes
+about 5 minutes on a GitHub runner and adds about 2 MB to the archive:
 
 ```sh
 oathcap watch --urls-file examples/terms.txt --archive archive --notary-key 04a1b2...
 ```
 
-```
-https://www.apple.com/legal/internet-services/itunes/us/terms.html  200  first capture  archive/www.apple.com/...
-https://x.com/en/tos  200  first capture  archive/x.com/en-tos-a0121bed/20261216T140654Z.oathcap
-https://www.epa.gov/climate-change  200  first capture  archive/www.epa.gov/climate-change-488b6498/20261216T140724Z.oathcap
-```
-
-[.github/workflows/watch-terms.yml](.github/workflows/watch-terms.yml) runs this
-every Monday on GitHub Actions and commits the captures to the `archive` branch.
-Each commit message is that run's summary, so changes show up in the branch log.
-To run it in your own copy:
+[.github/workflows/watch-terms.yml](.github/workflows/watch-terms.yml) runs it
+every Monday and commits the captures to the `archive` branch, with the run's
+summary as the commit message. To run it in your own copy:
 
 1. `oathcap keygen notary.key`, and put the public key it prints in the
    workflow's `NOTARY_PUBLIC_KEY`.
 2. `gh secret set NOTARY_KEY < notary.key`
 3. Create an empty `archive` branch.
 
-A single `watch` round exits with an error if any page failed, so a failed
-week shows up as a failed run.
-
 ## Trust
 
-A capture shows that a notary signed it. Whether anyone believes it depends on
-whether they trust that notary. If you run the notary for your own captures,
+A capture is only as believable as its notary. If you run the notary yourself,
 readers have to take your word for it, since you could run a modified notary
-that signs whatever you give it. Use a notary run by a person or organization
-your readers already trust, and keep the key file private.
+that signs anything. Use one run by someone your readers already trust, and keep
+the key file private.
 
-oathcap doesn't ship with a public notary. For now that means asking someone to
-run `oathcap notary` and publish their public key where your readers can see it.
+There's no public notary. For now that means asking someone to run
+`oathcap notary` and publish their public key.
 
-The captures in the `archive` branch have the same limit. The workflow runs its
-own notary next to the capture, and only the repo owner holds its key. Treat
-them as a working example of the tool.
+The `archive` branch has the same limit: its notary runs next to the capture,
+with a key only the repo owner holds. Treat it as a working example.
 
 ### More than one notary
 
-A single TLS connection can only have one notary, so to get several signatures
-oathcap fetches the page once through each notary, in turn, and keeps every
-proof in one file:
+oathcap fetches the page once through each notary and keeps every proof in one
+file:
 
 ```sh
 oathcap capture https://www.usa.gov/ -o usa.oathcap \
   --notary notary.example.org:7047 --notary 127.0.0.1:7047
 ```
 
-A reader who trusts either notary can check the file. `--require` says how many
-of the keys you pass must have signed it:
+`--require` says how many of the keys you pass must have signed it:
 
 ```sh
 oathcap verify usa.oathcap --notary-key 04a1b2... --notary-key 04c3d4... --require 2
@@ -186,54 +164,47 @@ notary     04c3d4...
 body       47948 bytes, identical from every notary
 ```
 
-- Every proof from a notary you trust has to verify. One that doesn't fails the
-  whole file.
+- A proof from a notary you trust that fails verification fails the whole file.
 - Notaries you didn't pass are listed as `untrusted` and not counted.
-- The notaries fetched the page a few seconds apart, so a page that changes on
-  every request can differ between them. `verify` says so and how many lines of
-  readable text differ. The body shown and saved is the first trusted notary's.
-- If one notary can't be reached, `capture` and `watch` keep the proofs from
-  the others and print a warning.
+- A page that changes on every request can differ between notaries. `verify`
+  says how many lines differ and shows the first trusted notary's body.
+- If a notary can't be reached, `capture` and `watch` keep the other proofs and
+  print a warning.
 
 ## Timestamps
 
 A capture records two times:
 
-1. The notary's time, when the TLS connection started.
-2. A timestamp authority's time. After the capture, oathcap sends the file's
-   SHA-256 hash to the authority, which signs it with its own time (RFC 3161).
-   The authority only sees the hash.
+1. The notary's, when the TLS connection started.
+2. A timestamp authority's (RFC 3161). oathcap sends it the file's SHA-256 hash
+   after the capture, so it never sees the page.
 
-The second time doesn't depend on the notary, so a notary with a wrong or
-dishonest clock can't move a capture into the past. Verification fails if the
-notary's time is more than 5 minutes after the authority's.
+A notary with a wrong or dishonest clock can't backdate a capture: verification
+fails if the notary's time is more than 5 minutes after the authority's.
 
-The default authority is DigiCert's free service at
-`http://timestamp.digicert.com`. oathcap ships DigiCert's root certificate, so
-verifying needs no network access. The token adds about 6 KB to each file.
+The default authority is DigiCert's free service. oathcap ships its root
+certificate, so verifying works offline. The token adds about 6 KB per file.
 
-Options:
-
-- `--tsa <url>` uses a different authority (http only). Pass `--tsa-root` with
-  its root certificate, DER or PEM, when capturing and when verifying.
+- `--tsa <url>` uses another authority (http only). Pass `--tsa-root` with its
+  root certificate, DER or PEM, when capturing and verifying.
 - `--no-timestamp` skips it.
-
-If the authority can't be reached, the capture is still saved, with a warning.
-`history` marks each capture `stamped` or `unstamped`.
+- If the authority can't be reached, the capture is saved unstamped with a
+  warning.
 
 ## Verify in browser
 
-`web/` is a static page that verifies a .oathcap file without installing anything.
-Paste the notary keys you trust, drop the file in, and it shows the URL, status,
-notary time, timestamp and the captured page. The file stays in the page. For
-timestamps it trusts only the bundled DigiCert root, so a capture stamped by
-another authority verifies with the CLI only.
+https://wlyastn.github.io/oathcap/ verifies a file without installing anything.
+Paste the notary keys you trust and drop the file in. The file stays on your
+machine. Only the bundled DigiCert root is trusted for timestamps, so captures
+stamped by another authority need the CLI.
 
-It's hosted at https://wlyastn.github.io/oathcap/, rebuilt from `main` on every
-push. To build it yourself, you need `wasm-bindgen-cli` at the version in
-`Cargo.lock` and a clang that can target WebAssembly. `build.sh` stops and says
-so if yours can't. The one in
-[wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) can:
+The captured page shows without its images, styles, scripts and embedded pages.
+They aren't in the proof, so the page doesn't fetch them. Resource hints like
+`preconnect` are removed too.
+
+To build it yourself you need `wasm-bindgen-cli` at the version in `Cargo.lock`
+and a clang that can target WebAssembly, such as the one in
+[wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases):
 
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.130
@@ -241,35 +212,21 @@ CC_wasm32_unknown_unknown=/path/to/wasi-sdk/bin/clang web/build.sh
 python3 -m http.server -d web
 ```
 
-Then open http://localhost:8000. It has to be served over http, browsers won't
-load the WebAssembly from a `file://` URL. Any static host works too.
-
-`node web/test/browser.mjs` checks the built page in headless Chrome, including
-that a captured page can't fetch anything.
-
-The captured page shows without its images, styles, scripts and embedded pages.
-Those came from other requests, so they aren't in the proof and the page doesn't
-fetch them. It also drops resource hints like `preconnect`, which would otherwise
-open connections to trackers the page names. Save body gives the exact bytes.
+Then open http://localhost:8000. Browsers won't load it from a `file://` URL.
 
 ## Limits
 
-- TLS 1.2 or 1.3, with AES-128-GCM. Captures try TLS 1.2 first, which is 15 to
-  20% faster, and switch to 1.3 when the site refuses 1.2.
-- Each capture is one uncompressed `GET` request over HTTP/1.1. Images, scripts
-  and stylesheets on the page are not captured.
-- Larger pages take disproportionately longer. With the notary on the same
-  machine, a 48 KB page took 2.4 s, 150 KB took 9.3 s, 390 KB took about 40 s and
-  1.5 MB took 5 minutes. A notary on another machine adds network time.
-- Pages over 2 MiB need a higher `--max-recv-kib`. The notary also has its own
-  limit, 4 MiB by default.
-- Sites that block automated requests return their error page, and that's what
-  gets captured. Check the status and body before relying on a capture.
-
-oathcap is pinned to one commit of TLSNotary, and a notary and the machine
-capturing through it need builds on the same commit. Each `.oathcap` file
-records which file format version wrote it. This build verifies every earlier
-file, and the files it writes need this build or later.
+- TLS 1.2 or 1.3, with AES-128-GCM. 1.2 is tried first since it's 15 to 20%
+  faster.
+- One uncompressed `GET` over HTTP/1.1 per capture. Images, scripts and
+  stylesheets aren't captured.
+- Large pages are slow. With a local notary, 48 KB took 2.4 s, 150 KB 9.3 s,
+  390 KB about 40 s and 1.5 MB 5 minutes.
+- Pages over 2 MiB need a higher `--max-recv-kib`. The notary's own limit is
+  4 MiB by default.
+- Sites that block bots return an error page, and that's what gets captured.
+- A notary and the machine capturing through it need the same oathcap version.
+  Newer builds verify every older file, but older builds can't read newer ones.
 
 ## License
 
