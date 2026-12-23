@@ -145,8 +145,16 @@ week shows up as a failed run.
 
 A capture shows that a notary signed it. Whether anyone believes it depends on
 whether they trust that notary. If you run the notary for your own captures,
-readers have to take your word for it. Use a notary run by a person or
-organization your readers already trust, and keep the key file private.
+readers have to take your word for it, since you could run a modified notary
+that signs whatever you give it. Use a notary run by a person or organization
+your readers already trust, and keep the key file private.
+
+oathcap doesn't ship with a public notary. For now that means asking someone to
+run `oathcap notary` and publish their public key where your readers can see it.
+
+The captures in the `archive` branch have the same limit. The workflow runs its
+own notary next to the capture, and only the repo owner holds its key. Treat
+them as a working example of the tool.
 
 ### More than one notary
 
