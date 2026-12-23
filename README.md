@@ -260,3 +260,8 @@ oathcap is pinned to one commit of TLSNotary, and a notary and the machine
 capturing through it need builds on the same commit. Each `.oathcap` file
 records which file format version wrote it. This build verifies every earlier
 file, and the files it writes need this build or later.
+
+## License
+
+MIT or Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT) and
+[LICENSE-APACHE](LICENSE-APACHE).
